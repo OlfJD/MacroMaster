@@ -38,17 +38,41 @@ public partial class SettingsView : System.Windows.Controls.UserControl
         HudPosition.Custom
     };
 
-    public SettingsView(AppSettings settings)
+    /// <param name="adminStartMissing">"As administrator" is on but Windows starts MacroMaster without those rights.</param>
+    public SettingsView(AppSettings settings, bool adminStartMissing = false)
     {
         InitializeComponent();
         _settings = settings;
         LoadSettings();
+        _loadedState = CurrentState();
+        if (adminStartMissing)
+        {
+            TxtStartAsAdminHint.Text = "Not working yet: Windows hasn't given permission, so MacroMaster starts without administrator rights. Press Save and Windows asks again.";
+            TxtStartAsAdminHint.Foreground = (System.Windows.Media.Brush)FindResource("WarningBrush");
+        }
         Unloaded += (_, _) =>
         {
             StopKeyCapture(); // never leave a keyboard hook behind
             if (!_saved) AccentTheme.Apply(_settings.AccentColor); // left without saving: undo the live accent preview
         };
     }
+
+    #region Unsaved changes
+
+    /// <summary>Everything on this page, flattened to one string; compared against the value at load.</summary>
+    private readonly string _loadedState;
+
+    private string CurrentState() => string.Join("\u001F",
+        TxtEngineToggle.Text.Trim(), TxtQuickOpen.Text.Trim(),
+        ChkShowOverlay.IsChecked, SelectedPosition(CmbHudPosition), _hudSpot.X, _hudSpot.Y, TxtHudDuration.Text.Trim(),
+        ChkModeIndicator.IsChecked, SelectedPosition(CmbIndicatorPosition), _indicatorSpot.X, _indicatorSpot.Y,
+        TxtAccent.Text.Trim().ToUpperInvariant(), CmbUiScale.SelectedIndex,
+        ChkStartWithWindows.IsChecked, ChkStartAsAdmin.IsChecked, ChkAutoUpdate.IsChecked, ChkMinimizeToTray.IsChecked, ChkCloseToTray.IsChecked);
+
+    /// <summary>True once anything differs from the saved settings.</summary>
+    public bool HasUnsavedChanges => !_saved && CurrentState() != _loadedState;
+
+    #endregion
 
     #region Accent colour
 
@@ -394,6 +418,12 @@ public partial class SettingsView : System.Windows.Controls.UserControl
     private void CloseBtn_Click(object sender, RoutedEventArgs e)
     {
         StopKeyCapture();
+        if (HasUnsavedChanges && Window.GetWindow(this) is { } owner &&
+            !Windows.ConfirmDialog.Show(owner, "Discard your changes?", "You've changed settings. If you go back now, those changes are lost.",
+                                        "Discard", "Keep editing", danger: true))
+        {
+            return;
+        }
         AccentTheme.Apply(_settings.AccentColor); // undo the live preview
         Finished?.Invoke(false);
     }
@@ -424,6 +454,14 @@ public partial class SettingsView : System.Windows.Controls.UserControl
                 return;
             }
         }
+        if (!AccentTheme.TryParse(TxtAccent.Text, out _))
+        {
+            Windows.ConfirmDialog.Show(Window.GetWindow(this)!, "That accent colour isn't a colour",
+                $"“{TxtAccent.Text.Trim()}” isn't a colour MacroMaster understands. Pick a swatch or type one like #ECE4D3.", "OK", cancelText: null);
+            return;
+        }
+
+        // Everything is fine: only now change the settings, so nothing half-changed is left behind
         _settings.QuickOpenKey = quickOpen;
         _settings.EngineToggleKey = engineKey;
 
@@ -441,12 +479,6 @@ public partial class SettingsView : System.Windows.Controls.UserControl
         _settings.ModeIndicatorCustomSpot = _indicatorSpot;
 
         // Display
-        if (!AccentTheme.TryParse(TxtAccent.Text, out _))
-        {
-            Windows.ConfirmDialog.Show(Window.GetWindow(this)!, "That accent colour isn't a colour",
-                $"“{TxtAccent.Text.Trim()}” isn't a colour MacroMaster understands. Pick a swatch or type one like #ECE4D3.", "OK", cancelText: null);
-            return;
-        }
         _settings.AccentColor = AccentTheme.Current;
         _saved = true;
         if (CmbUiScale.SelectedItem is ComboBoxItem { Tag: int percent }) _settings.UiScalePercent = percent;

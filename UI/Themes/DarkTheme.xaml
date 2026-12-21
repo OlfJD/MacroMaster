@@ -43,7 +43,8 @@
 
     <Color x:Key="TextPrimaryColor">#F4F4F5</Color>
     <Color x:Key="TextSecondaryColor">#B4B4BC</Color>
-    <Color x:Key="TextMutedColor">#85858F</Color>
+    <!-- Light enough to read (4.5 : 1) on every surface it is used on, the selected option (#34343A) included -->
+    <Color x:Key="TextMutedColor">#9C9CA6</Color>
 
     <!-- Mono accent: cream (softer than pure white on the greys). Text on it is near-black (OnAccentBrush). -->
     <Color x:Key="AccentColor">#ECE4D3</Color>
@@ -126,6 +127,8 @@
     <conv:ProcessLabelConverter x:Key="ProcessLabel"/>
     <conv:IsGlobalProcessConverter x:Key="IsGlobalProcess"/>
     <conv:EmptyToCollapsedConverter x:Key="EmptyToCollapsed"/>
+    <conv:DotPrefixConverter x:Key="DotPrefix"/>
+    <conv:DetailLineConverter x:Key="DetailLine"/>
     <conv:IndexPlusOneConverter x:Key="IndexPlusOne"/>
 
     <!-- ============================================================
@@ -1091,6 +1094,7 @@
          before the name (in the item template). -->
     <Style x:Key="MacroRow" TargetType="{x:Type ListBoxItem}">
         <Setter Property="AutomationProperties.Name" Value="{Binding Name}"/>
+        <Setter Property="AutomationProperties.HelpText" Value="{Binding Problem}"/>
         <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
         <Setter Property="Foreground" Value="{StaticResource TextPrimaryBrush}"/>
         <Setter Property="HorizontalContentAlignment" Value="Stretch"/>

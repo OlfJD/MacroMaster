@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using System.Text.Json.Serialization;
 
 namespace MacroMaster.Core.Models;
@@ -11,7 +12,7 @@ public enum ExecutionMode
     RepeatCount     // Repeat sequence N times
 }
 
-public class MacroDefinition
+public class MacroDefinition : INotifyPropertyChanged
 {
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
     public string Name { get; set; } = "New Macro";
@@ -60,6 +61,31 @@ public class MacroDefinition
     // Runtime tracking (not serialized)
     [JsonIgnore]
     public bool IsRunning { get; set; } = false;
+
+    /// <summary>
+    /// Why its hotkey does nothing although it is switched on (shown in the macro list), or "". Worked out by
+    /// HotkeyCheck. The only property that notifies: it changes when another macro or a setting does.
+    /// </summary>
+    [JsonIgnore]
+    public string Problem
+    {
+        get => _problem;
+        set
+        {
+            if (_problem == value) return;
+            _problem = value;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Problem)));
+        }
+    }
+    private string _problem = string.Empty;
+    public event PropertyChangedEventHandler? PropertyChanged;
+
+    /// <summary>The category every macro has until it's given one: says nothing, so the list doesn't show it.</summary>
+    public const string DefaultCategory = "General";
+
+    /// <summary>The category if it was chosen, otherwise "".</summary>
+    [JsonIgnore]
+    public string OwnCategory => string.IsNullOrWhiteSpace(Category) || Category == DefaultCategory ? string.Empty : Category;
 
     /// <summary>Has a hotkey, so it can actually be started. A macro saved without one is listed but never runs.</summary>
     [JsonIgnore]

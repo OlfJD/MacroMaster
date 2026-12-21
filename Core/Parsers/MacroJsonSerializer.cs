@@ -64,36 +64,130 @@ public static class MacroJsonSerializer
     public static void SaveSettings(AppSettings settings, string filePath)
         => WriteAtomic(filePath, JsonSerializer.Serialize(settings, Options));
 
+    /// <summary>What was wrong with profiles.json, if anything.</summary>
+    public enum ProfileProblem
+    {
+        None,
+        /// <summary>Not readable as profiles: moved aside, see <see cref="ProfileLoadResult.BrokenFileBackup"/>.</summary>
+        Broken,
+        /// <summary>It is gone, but its backup is still there.</summary>
+        Missing,
+        /// <summary>Another program kept it open the whole time. It is still there and newer than what was
+        /// loaded: call <see cref="KeepCopy"/> before saving over it.</summary>
+        Locked
+    }
+
     /// <summary>Result of loading profiles: <see cref="Profiles"/> is null when there is no usable file.</summary>
-    public sealed record ProfileLoadResult(List<MacroProfile>? Profiles, string? BrokenFileBackup);
+    public sealed record ProfileLoadResult(List<MacroProfile>? Profiles, string? BrokenFileBackup, ProfileProblem Problem = ProfileProblem.None);
 
     /// <summary>
-    /// Loads profiles. An unreadable file is moved aside (never overwritten) and the previous
-    /// good copy (.bak) is used instead if there is one.
+    /// Loads profiles. If that isn't possible the previous good copy (.bak) is used instead when there
+    /// is one, and the file itself is never lost: a broken one is moved aside, and one that another
+    /// program has open (virus scanner, OneDrive) is waited for. Such a file used to count as broken,
+    /// so the older backup was loaded and the next save replaced the newer file with it.
     /// </summary>
-    public static ProfileLoadResult LoadProfiles(string filePath)
+    public static ProfileLoadResult LoadProfiles(string filePath) => LoadProfiles(filePath, waitForLockMs: 5000);
+
+    internal static ProfileLoadResult LoadProfiles(string filePath, int waitForLockMs)
     {
-        if (!File.Exists(filePath)) return new(null, null);
-
-        try
+        if (!File.Exists(filePath))
         {
-            return new(JsonSerializer.Deserialize<List<MacroProfile>>(File.ReadAllText(filePath), Options), null);
+            var kept = LoadBackup(filePath);
+            return new(kept, null, kept == null ? ProfileProblem.None : ProfileProblem.Missing); // nothing at all: a new user
         }
-        catch (Exception)
-        {
-            string broken = Path.Combine(Path.GetDirectoryName(filePath)!,
-                $"{Path.GetFileNameWithoutExtension(filePath)}.broken-{DateTime.Now:yyyyMMdd-HHmmss}.json");
-            try { File.Move(filePath, broken); } catch { broken = filePath; }
 
-            string backup = filePath + ".bak";
+        var waited = System.Diagnostics.Stopwatch.StartNew();
+        while (true)
+        {
             try
             {
-                if (File.Exists(backup))
-                    return new(JsonSerializer.Deserialize<List<MacroProfile>>(File.ReadAllText(backup), Options), broken);
+                return new(ReadProfiles(filePath), null);
             }
-            catch { }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                if (waited.ElapsedMilliseconds >= waitForLockMs) return new(LoadBackup(filePath), null, ProfileProblem.Locked);
+                Thread.Sleep(100);
+            }
+            catch (Exception)
+            {
+                string broken = Aside(filePath, "broken");
+                try { File.Move(filePath, broken); } catch { broken = filePath; }
+                return new(LoadBackup(filePath), broken, ProfileProblem.Broken);
+            }
+        }
+    }
 
-            return new(null, broken);
+    private static List<MacroProfile>? ReadProfiles(string path)
+    {
+        var profiles = JsonSerializer.Deserialize<List<MacroProfile>>(File.ReadAllText(path), Options);
+        if (profiles != null) FillGaps(profiles);
+        return profiles;
+    }
+
+    private static List<MacroProfile>? LoadBackup(string filePath)
+    {
+        try { return File.Exists(filePath + ".bak") ? ReadProfiles(filePath + ".bak") : null; }
+        catch { return null; }
+    }
+
+    private static string Aside(string filePath, string why) => Path.Combine(Path.GetDirectoryName(filePath)!,
+        $"{Path.GetFileNameWithoutExtension(filePath)}.{why}-{DateTime.Now:yyyyMMdd-HHmmss}.json");
+
+    /// <summary>
+    /// Copies a profiles file that couldn't be read at start-up next to itself, before the first save
+    /// replaces it. Throws like a save does while the file is still locked, so nothing is overwritten then.
+    /// </summary>
+    public static void KeepCopy(string filePath)
+    {
+        if (File.Exists(filePath)) File.Copy(filePath, Aside(filePath, "not-loaded"), overwrite: true);
+    }
+
+    /// <summary>
+    /// Replaces what a hand-edited or damaged file leaves out ("ChordKeys": null). The engine goes
+    /// through these lists on every key press and relies on them being there.
+    /// </summary>
+    private static void FillGaps(List<MacroProfile> profiles)
+    {
+        profiles.RemoveAll(p => p == null);
+        foreach (var p in profiles)
+        {
+            if (string.IsNullOrEmpty(p.Id)) p.Id = Guid.NewGuid().ToString("N");
+            p.Name ??= "Profile";
+            p.IconKey ??= "layers";
+            p.TargetProcesses ??= new();
+            p.TargetProcesses.RemoveAll(string.IsNullOrWhiteSpace);
+            p.Macros ??= new();
+            for (int i = p.Macros.Count - 1; i >= 0; i--)
+            {
+                if (p.Macros[i] == null) p.Macros.RemoveAt(i);
+                else FillGaps(p.Macros[i]);
+            }
+        }
+    }
+
+    private static void FillGaps(MacroDefinition m)
+    {
+        if (string.IsNullOrEmpty(m.Id)) m.Id = Guid.NewGuid().ToString("N");
+        m.Name ??= "Macro";
+        m.Description ??= string.Empty;
+        m.Category ??= "General";
+        m.ArmingKey ??= string.Empty;
+        m.ArmingGroupName ??= string.Empty;
+        m.ArmingDisplayName ??= string.Empty;
+        m.ProcessFilter ??= "*";
+        m.OriginalAhkScript ??= string.Empty;
+        m.Trigger ??= new MacroTrigger();
+        m.Trigger.PrimaryKey ??= string.Empty;
+        m.Trigger.ChordKeys ??= new();
+        m.Trigger.ChordKeys.RemoveAll(string.IsNullOrWhiteSpace);
+        m.Actions ??= new();
+        for (int i = m.Actions.Count - 1; i >= 0; i--)
+        {
+            var a = m.Actions[i];
+            if (a == null) { m.Actions.RemoveAt(i); continue; }
+            a.Key ??= string.Empty;
+            a.TextContent ??= string.Empty;
+            a.MediaCommand ??= string.Empty;
         }
     }
 
@@ -137,16 +231,12 @@ public static class MacroJsonSerializer
         var profiles = (list ?? new()).Where(p => p != null && p.Macros != null).Select(p => p!).ToList();
         if (profiles.Count == 0) throw new InvalidDataException("This file contains no profiles.");
 
+        FillGaps(profiles);
         foreach (var p in profiles)
         {
             p.Id = Guid.NewGuid().ToString("N");
             p.IsActive = false;
-            foreach (var m in p.Macros)
-            {
-                m.Id = Guid.NewGuid().ToString("N");
-                m.Trigger ??= new MacroTrigger();
-                m.Actions ??= new();
-            }
+            foreach (var m in p.Macros) m.Id = Guid.NewGuid().ToString("N");
         }
         return profiles;
     }
@@ -209,8 +299,7 @@ public static class MacroJsonSerializer
             if (m == null) continue;
 
             m.Id = Guid.NewGuid().ToString("N");
-            m.Trigger ??= new MacroTrigger();
-            m.Actions ??= new();
+            FillGaps(m);
             m.IsEnabled = false;
             m.IsCurrentlyArmed = false;
             macros.Add(m);

@@ -84,20 +84,105 @@ public class MacroAction : INotifyPropertyChanged
     public int MouseDelta
     {
         get => _mouseDelta;
-        set { _mouseDelta = value; OnPropertyChanged(); OnPropertyChanged(nameof(DisplayText)); }
+        set
+        {
+            _mouseDelta = value;
+            if (value != 0) _scrollsDown = value < 0;
+            OnPropertyChanged(); OnPropertyChanged(nameof(DisplayText)); OnPropertyChanged(nameof(ScrollsDown)); OnPropertyChanged(nameof(ScrollNotches));
+        }
     }
 
     // Mouse Move Actions
     public int MoveX
     {
         get => _moveX;
-        set { _moveX = value; OnPropertyChanged(); OnPropertyChanged(nameof(DisplayText)); }
+        set
+        {
+            _moveX = value;
+            if (value != 0) _movesLeft = value < 0;
+            OnPropertyChanged(); OnPropertyChanged(nameof(DisplayText)); OnPropertyChanged(nameof(MovesLeft)); OnPropertyChanged(nameof(DistanceX));
+        }
     }
 
     public int MoveY
     {
         get => _moveY;
-        set { _moveY = value; OnPropertyChanged(); OnPropertyChanged(nameof(DisplayText)); }
+        set
+        {
+            _moveY = value;
+            if (value != 0) _movesUp = value < 0;
+            OnPropertyChanged(); OnPropertyChanged(nameof(DisplayText)); OnPropertyChanged(nameof(MovesUp)); OnPropertyChanged(nameof(DistanceY));
+        }
+    }
+
+    // Editor-only: the same numbers the way people say them, "3 notches down" and "40 left" instead of -360
+    // and -40. The direction is remembered on its own, so it can be picked before the amount is typed.
+    private const double WheelNotch = 120;
+    private bool _scrollsDown, _movesLeft, _movesUp;
+    private string? _typedNotches;
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool ScrollsDown
+    {
+        get => _scrollsDown;
+        set { _scrollsDown = value; MouseDelta = Signed(Size(MouseDelta), value); }
+    }
+
+    /// <summary>Text, not a number: "1." on the way to "1.5" would lose its dot in a number box.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string ScrollNotches
+    {
+        get => TryParseNotches(_typedNotches, out int typed) && typed == Size(MouseDelta)
+            ? _typedNotches!
+            : (Size(MouseDelta) / WheelNotch).ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
+        set
+        {
+            if (!TryParseNotches(value, out int delta)) throw new ArgumentException("Not a number of notches", nameof(value));
+            _typedNotches = value;
+            MouseDelta = Signed(delta, _scrollsDown);
+        }
+    }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool MovesLeft
+    {
+        get => _movesLeft;
+        set { _movesLeft = value; MoveX = Signed(Size(MoveX), value); }
+    }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool MovesUp
+    {
+        get => _movesUp;
+        set { _movesUp = value; MoveY = Signed(Size(MoveY), value); }
+    }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public int DistanceX
+    {
+        get => Size(MoveX);
+        set => MoveX = Signed(NotNegative(value), _movesLeft);
+    }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public int DistanceY
+    {
+        get => Size(MoveY);
+        set => MoveY = Signed(NotNegative(value), _movesUp);
+    }
+
+    private static int Size(int value) => value == int.MinValue ? int.MaxValue : Math.Abs(value);
+    private static int Signed(int size, bool negative) => negative ? -size : size;
+    // The field turns red: the direction is picked beside it, a minus on top of that would be a riddle
+    private static int NotNegative(int value) => value >= 0 ? value : throw new ArgumentOutOfRangeException(nameof(value));
+
+    private static bool TryParseNotches(string? text, out int delta)
+    {
+        delta = 0;
+        if (!double.TryParse(text?.Trim().Replace(',', '.'), System.Globalization.NumberStyles.AllowDecimalPoint,
+                             System.Globalization.CultureInfo.InvariantCulture, out double notches) || notches > 10_000) return false;
+        delta = (int)Math.Round(notches * WheelNotch);
+        return true;
     }
 
     // Delays / Hold Durations

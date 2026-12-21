@@ -22,18 +22,18 @@
 
         <Grid Margin="24,0,10,0">
             <TextBlock x:Name="TxtHeader" Text="New profile" Style="{StaticResource H2}" VerticalAlignment="Center"/>
-            <Button Style="{StaticResource IconButton}" HorizontalAlignment="Right" Click="CloseBtn_Click" ToolTip="Close">
+            <Button Style="{StaticResource IconButton}" HorizontalAlignment="Right" Click="CloseBtn_Click" ToolTip="Close" AutomationProperties.Name="Close">
                 <controls:AppIcon IconKey="x" Size="12"/>
             </Button>
         </Grid>
 
         <StackPanel Grid.Row="1" Margin="24,4,24,24">
             <TextBlock Text="Name" Style="{StaticResource FieldLabel}"/>
-            <TextBox x:Name="TxtProfileName" Style="{StaticResource Input}" Tag="e.g. Destiny 2" Margin="0,0,0,16"/>
+            <TextBox x:Name="TxtProfileName" Style="{StaticResource Input}" Tag="e.g. Destiny 2" Margin="0,0,0,16" AutomationProperties.Name="Profile name"/>
 
             <TextBlock Text="Game or app" Style="{StaticResource FieldLabel}"/>
-            <TextBox x:Name="TxtProcessFilter" Style="{StaticResource Input}" Tag="game.exe — leave empty for all apps"/>
-            <TextBlock Text="If set, this profile's macros only fire while that app is in front." Style="{StaticResource Hint}" Margin="0,6,0,0"/>
+            <controls:AppPicker x:Name="AppBox" ToolTip="Pick the game or app this profile is for, or let it work everywhere"/>
+            <TextBlock x:Name="AppHint" Text="This profile's macros only run while that app is in front." Style="{StaticResource Hint}" Margin="0,6,0,0"/>
         </StackPanel>
 
         <Border Grid.Row="2" Background="{StaticResource SidebarBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,1,0,0" Padding="24,14">

@@ -10,8 +10,9 @@ public class TrayManager : IDisposable
     private readonly MacroEngine _engine;
     private readonly Action _onRestoreWindow;
 
+    /// <param name="onExit">"Exit" was chosen. The window quits: it knows about unsaved changes.</param>
     /// <param name="onEngineToggled">Called after the tray menu switched the engine, so the new state gets saved.</param>
-    public TrayManager(MacroEngine engine, Action onRestoreWindow, Action? onEngineToggled = null)
+    public TrayManager(MacroEngine engine, Action onRestoreWindow, Action onExit, Action? onEngineToggled = null)
     {
         _engine = engine;
         _onRestoreWindow = onRestoreWindow;
@@ -64,12 +65,7 @@ public class TrayManager : IDisposable
                               + (key.Length > 0 ? $"    {key}" : "");
         };
         menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add("Exit", null, (s, e) =>
-        {
-            _notifyIcon.Visible = false;
-            _engine.Dispose();
-            System.Windows.Application.Current.Shutdown();
-        });
+        menu.Items.Add("Exit", null, (s, e) => onExit());
 
         _notifyIcon.ContextMenuStrip = menu;
         _notifyIcon.DoubleClick += (s, e) => _onRestoreWindow();

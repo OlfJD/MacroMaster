@@ -1,6 +1,7 @@
 using System.IO;
 using System.Text.RegularExpressions;
 using MacroMaster.Core.Models;
+using MacroMaster.Core.Native;
 
 namespace MacroMaster.Core.Parsers;
 
@@ -71,7 +72,59 @@ public static class AhkScriptParser
     /// </summary>
     private static readonly Regex HotkeyLine = new(@"^\s*(?<mods>[*~$^!+#<>]*)(?<first>[\p{L}\p{N}_]+)(?:\s*&\s*(?<second>[\p{L}\p{N}_]+))?\s*::(?<rest>.*)$");
 
-    private sealed record AhkHotkey(string Modifiers, string Key, string? ChordKey, string Body);
+    /// <param name="Condition">What the "#HotIf" / "#If" line above it says, "" when there is none.</param>
+    private sealed record AhkHotkey(string Modifiers, string Key, string? ChordKey, string Body, string Condition);
+
+    /// <summary>"#HotIf …" / "#If …" (v1): applies to the hotkeys below it until the next one. "#IfWinActive" ends it too.</summary>
+    private static readonly Regex ConditionLine = new(@"^\s*#(?:HotIf|If)(?<win>Win\w+)?\b(?<condition>.*)$", RegexOptions.IgnoreCase);
+
+    /// <summary>GetKeyState("x", "P"): x has to be held. Not "!GetKeyState" / "not GetKeyState", nor "T" (Caps Lock being on).</summary>
+    private static readonly Regex KeyHeld = new(@"(?<!!\s*)(?<!\bnot\s+)GetKeyState\(\s*[""'](?<key>[^""']+)[""']\s*(?:,\s*[""']P[""']\s*)?\)", RegexOptions.IgnoreCase);
+
+    /// <summary>Any look at a key's state, also negated and in v1's form "GetKeyState, state, x, P".</summary>
+    private static readonly Regex KeyPolled = new(@"GetKeyState(?:\(\s*[""'](?<key>[^""']+)[""']|\s*,\s*\w+\s*,\s*(?<key>\w+))", RegexOptions.IgnoreCase);
+
+    private static bool SameKey(string a, string b) =>
+        a.Equals(b, StringComparison.OrdinalIgnoreCase) || (KeyHelper.NormalizeToVk(a) is var vk and not 0 && vk == KeyHelper.NormalizeToVk(b));
+
+    private static List<string> HeldKeysIn(string text)
+    {
+        var keys = new List<string>();
+        foreach (Match m in KeyHeld.Matches(text))
+        {
+            string k = m.Groups["key"].Value.Trim();
+            if (!keys.Contains(k)) keys.Add(k);
+        }
+        return keys;
+    }
+
+    /// <summary>
+    /// The extra keys that have to be held for this hotkey: from its "#HotIf" line (or the function that
+    /// line calls) and from its own steps. They used to be collected from the whole script and given
+    /// to every hotkey in it, which left hotkeys waiting for keys they have nothing to do with.
+    /// </summary>
+    private static List<string> ExtraKeys(AhkHotkey hotkey, string scriptText)
+    {
+        if (hotkey.ChordKey != null) return new List<string> { hotkey.ChordKey }; // "a & b::" = hold a, press b
+
+        string where = hotkey.Condition;
+        foreach (Match call in Regex.Matches(hotkey.Condition, @"\b(\w+)\("))
+        {
+            string name = call.Groups[1].Value;
+            if (!name.Equals("GetKeyState", StringComparison.OrdinalIgnoreCase) && BlockAfter(scriptText, $@"\b{name}\([^)\n]*\)") is { } function) where += "\n" + function;
+        }
+        var keys = HeldKeysIn(where + "\n" + hotkey.Body);
+        keys.RemoveAll(k => SameKey(k, hotkey.Key)); // the hotkey itself: see RunsWhileHeld
+        return keys;
+    }
+
+    /// <summary>
+    /// "while GetKeyState("LButton", "P")" inside the LButton hotkey (or a Loop that breaks once the
+    /// key is up): run while the hotkey is held.
+    /// </summary>
+    private static bool RunsWhileHeld(AhkHotkey hotkey) =>
+        Regex.IsMatch(hotkey.Body, @"\b(?:while|loop)\b", RegexOptions.IgnoreCase) &&
+        KeyPolled.Matches(hotkey.Body).Any(m => SameKey(m.Groups["key"].Value.Trim(), hotkey.Key));
 
     /// <summary>
     /// Every hotkey with its body, in the forms AutoHotkey allows: on the same line ("F9::Send ..."),
@@ -81,8 +134,16 @@ public static class AhkScriptParser
     private static IEnumerable<AhkHotkey> FindHotkeys(string scriptText)
     {
         var lines = scriptText.Replace("\r\n", "\n").Split('\n');
+        string condition = string.Empty;
         for (int i = 0; i < lines.Length; i++)
         {
+            var c = ConditionLine.Match(lines[i]);
+            if (c.Success)
+            {
+                condition = c.Groups["win"].Success ? string.Empty : StripComment(c.Groups["condition"].Value).Trim();
+                continue;
+            }
+
             var m = HotkeyLine.Match(lines[i]);
             if (!m.Success) continue;
 
@@ -118,7 +179,7 @@ public static class AhkScriptParser
                 i = line < lines.Length && !HotkeyLine.IsMatch(lines[line]) ? line : line - 1;
             }
 
-            yield return new AhkHotkey(m.Groups["mods"].Value, key, chord, body);
+            yield return new AhkHotkey(m.Groups["mods"].Value, key, chord, body, condition);
         }
     }
 
@@ -195,13 +256,7 @@ public static class AhkScriptParser
         var list = new List<MacroDefinition>();
 
         // Find chord keys (e.g. GetKeyState("ä", "P") and GetKeyState("ö", "P"))
-        var chordKeys = new List<string>();
-        var chordMatches = Regex.Matches(scriptText, @"GetKeyState\(\s*[""']([^""']+)[""']\s*,\s*[""']P[""']\s*\)", RegexOptions.IgnoreCase);
-        foreach (Match m in chordMatches)
-        {
-            string k = m.Groups[1].Value.Trim();
-            if (!chordKeys.Contains(k)) chordKeys.Add(k);
-        }
+        var chordKeys = HeldKeysIn(scriptText);
 
         // Find main trigger key (e.g. l::): the hotkey that reads currentMacro rather than setting it
         string mainTrigger = "l";
@@ -267,15 +322,6 @@ public static class AhkScriptParser
     {
         var list = new List<MacroDefinition>();
 
-        // Check for chord keys defined in #HotIf
-        var chordKeys = new List<string>();
-        var chordMatches = Regex.Matches(scriptText, @"GetKeyState\(\s*[""']([^""']+)[""']\s*,\s*[""']P[""']\s*\)", RegexOptions.IgnoreCase);
-        foreach (Match m in chordMatches)
-        {
-            string k = m.Groups[1].Value.Trim();
-            if (!chordKeys.Contains(k)) chordKeys.Add(k);
-        }
-
         // Hotkeys with their bodies: Key:: ..., Key:: { ... } (v2) or Key:: ... return (v1)
         foreach (var hotkey in FindHotkeys(scriptText))
         {
@@ -297,7 +343,11 @@ public static class AhkScriptParser
 
             // Check if toggle script (e.g. Leftclick.ahk with holding := !holding)
             bool isToggle = Regex.IsMatch(body, @"holding\s*:=\s*!holding|active\s*:=\s*!active|Toggle", RegexOptions.IgnoreCase);
-            if (isToggle)
+            if (RunsWhileHeld(hotkey))
+            {
+                mode = ExecutionMode.HoldWhileDown;
+            }
+            else if (isToggle)
             {
                 mode = ExecutionMode.Toggle;
             }
@@ -312,13 +362,14 @@ public static class AhkScriptParser
             };
 
             macro.Trigger.PrimaryKey = key;
-            if (hotkey.ChordKey != null)
+            macro.Trigger.ChordKeys = ExtraKeys(hotkey, scriptText);
+
+            if (KeyHelper.NormalizeToVk(key) is 0x01 or 0x02)
             {
-                macro.Trigger.ChordKeys = new List<string> { hotkey.ChordKey }; // "a & b::" = hold a, press b
-            }
-            else if (chordKeys.Count > 0 && !key.Equals("End", StringComparison.OrdinalIgnoreCase) && !key.Equals("PgUp", StringComparison.OrdinalIgnoreCase) && !key.Equals("PgDn", StringComparison.OrdinalIgnoreCase))
-            {
-                macro.Trigger.ChordKeys = new List<string>(chordKeys);
+                // AutoHotkey's "~LButton" still lets the click through; here a hotkey is always taken
+                // away from the app in front. Live at once, it would take over every click on the PC.
+                macro.IsEnabled = false;
+                macro.Description = "Imported switched off: while it is on, this mouse button only runs the macro and no longer clicks normally.";
             }
 
             if (modifiers.Contains('^')) macro.Trigger.RequireCtrl = true;
@@ -383,9 +434,8 @@ public static class AhkScriptParser
             var mouseMoveMatch = Regex.Match(line, @"mouse_event[""'\s,]+(\d+)[""'\s,]+(-?\d+)[""'\s,]+(-?\d+)", RegexOptions.IgnoreCase);
             if (mouseMoveMatch.Success)
             {
-                int dx = int.Parse(mouseMoveMatch.Groups[2].Value);
-                int dy = int.Parse(mouseMoveMatch.Groups[3].Value);
-                actions.Add(new MacroAction { Type = ActionType.MouseMoveRelative, MoveX = dx, MoveY = dy });
+                if (int.TryParse(mouseMoveMatch.Groups[2].Value, out int dx) && int.TryParse(mouseMoveMatch.Groups[3].Value, out int dy))
+                    actions.Add(new MacroAction { Type = ActionType.MouseMoveRelative, MoveX = dx, MoveY = dy });
                 continue;
             }
 

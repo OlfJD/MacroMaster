@@ -32,7 +32,8 @@
 
         <!-- Compact (28 px) controls used inside step rows -->
         <Style x:Key="StepInput" TargetType="{x:Type TextBox}" BasedOn="{StaticResource InputSm}">
-            <Setter Property="Width" Value="64"/>
+            <!-- Sizes in these rows are chosen so that "Press W for 25 ms", a scroll and a wait just fit one line at the smallest window -->
+            <Setter Property="Width" Value="56"/>
         </Style>
         <Style x:Key="StepCombo" TargetType="{x:Type ComboBox}" BasedOn="{StaticResource {x:Type ComboBox}}">
             <Setter Property="Height" Value="28"/>
@@ -69,20 +70,23 @@
             </Setter>
         </Style>
 
-        <!-- ===== Inline step editors ===== -->
+        <!-- ===== Inline step editors =====
+             WrapPanels: a step that is too long for a narrow window goes on in a second line. Parts that
+             belong together ("for 25 ms") sit in a StackPanel of their own. Every field has a name for
+             screen readers, since the words around it are separate elements. -->
         <DataTemplate x:Key="KeyStepTemplate" DataType="{x:Type models:MacroAction}">
-            <StackPanel Orientation="Horizontal">
-                <ComboBox Style="{StaticResource StepCombo}" Width="112" ItemsSource="{x:Static ed:StepChoices.KeyTypes}" SelectedValue="{Binding Type}"/>
-                <Button x:Name="KeyBtn" Style="{StaticResource KeyButton}" Margin="8,0,0,0" Click="StepKey_Click" ToolTip="Click, then press the key"
+            <WrapPanel ItemHeight="32">
+                <ComboBox Style="{StaticResource StepCombo}" Width="104" AutomationProperties.Name="What to do with the key" ItemsSource="{x:Static ed:StepChoices.KeyTypes}" SelectedValue="{Binding Type}"/>
+                <Button x:Name="KeyBtn" Style="{StaticResource KeyButton}" MinWidth="56" Margin="8,0,0,0" Click="StepKey_Click" ToolTip="Click, then press the key"
                         AutomationProperties.Name="{Binding Key, Converter={StaticResource KeyLabel}, StringFormat='Key: {0}'}">
                     <TextBlock x:Name="KeyText" Text="{Binding Key, Converter={StaticResource KeyLabel}}" FontWeight="SemiBold" FontSize="13"/>
                 </Button>
                 <StackPanel x:Name="HoldPart" Orientation="Horizontal">
                     <TextBlock Text="for" Style="{StaticResource InlineText}"/>
-                    <TextBox Style="{StaticResource StepInput}" Text="{Binding DelayMs, UpdateSourceTrigger=PropertyChanged}"/>
-                    <TextBlock Text="ms" Style="{StaticResource InlineText}"/>
+                    <TextBox Style="{StaticResource StepInput}" AutomationProperties.Name="Hold time in ms" Text="{Binding DelayMs, UpdateSourceTrigger=PropertyChanged}"/>
+                    <TextBlock Text="ms" Style="{StaticResource InlineText}" Margin="8,0,0,0"/>
                 </StackPanel>
-            </StackPanel>
+            </WrapPanel>
             <DataTemplate.Triggers>
                 <DataTrigger Binding="{Binding Type}" Value="{x:Static models:ActionType.KeyDown}">
                     <Setter TargetName="HoldPart" Property="Visibility" Value="Collapsed"/>
@@ -101,21 +105,22 @@
         </DataTemplate>
 
         <DataTemplate x:Key="MouseStepTemplate" DataType="{x:Type models:MacroAction}">
-            <StackPanel Orientation="Horizontal">
-                <ComboBox Style="{StaticResource StepCombo}" Width="112" ItemsSource="{x:Static ed:StepChoices.MouseTypes}" SelectedValue="{Binding Type}"/>
-                <ComboBox x:Name="ButtonPart" Style="{StaticResource StepCombo}" Width="140" Margin="8,0,0,0" ItemsSource="{x:Static ed:StepChoices.MouseButtons}" SelectedValue="{Binding MouseButton}"/>
+            <WrapPanel ItemHeight="32">
+                <ComboBox Style="{StaticResource StepCombo}" Width="104" AutomationProperties.Name="What to do with the mouse" ItemsSource="{x:Static ed:StepChoices.MouseTypes}" SelectedValue="{Binding Type}"/>
+                <ComboBox x:Name="ButtonPart" Style="{StaticResource StepCombo}" Width="140" Margin="8,0,0,0" AutomationProperties.Name="Mouse button" ItemsSource="{x:Static ed:StepChoices.MouseButtons}" SelectedValue="{Binding MouseButton}"/>
                 <StackPanel x:Name="HoldPart" Orientation="Horizontal">
                     <TextBlock Text="for" Style="{StaticResource InlineText}"/>
-                    <TextBox Style="{StaticResource StepInput}" Text="{Binding DelayMs, UpdateSourceTrigger=PropertyChanged}"/>
-                    <TextBlock Text="ms" Style="{StaticResource InlineText}"/>
+                    <TextBox Style="{StaticResource StepInput}" AutomationProperties.Name="Hold time in ms" Text="{Binding DelayMs, UpdateSourceTrigger=PropertyChanged}"/>
+                    <TextBlock Text="ms" Style="{StaticResource InlineText}" Margin="8,0,0,0"/>
                 </StackPanel>
                 <StackPanel x:Name="ScrollPart" Orientation="Horizontal" Visibility="Collapsed">
-                    <TextBlock Text="by" Style="{StaticResource InlineText}"/>
-                    <TextBox Style="{StaticResource StepInput}" Text="{Binding MouseDelta, UpdateSourceTrigger=PropertyChanged}"
-                             ToolTip="120 is one notch up, -120 one notch down"/>
-                    <TextBlock Text="(120 = one notch up)" Style="{StaticResource InlineText}" Foreground="{StaticResource TextMutedBrush}"/>
+                    <ComboBox Style="{StaticResource StepCombo}" Width="72" Margin="8,0,6,0" AutomationProperties.Name="Scroll direction"
+                              ItemsSource="{x:Static ed:StepChoices.ScrollDirections}" SelectedValue="{Binding ScrollsDown}"/>
+                    <TextBox Style="{StaticResource StepInput}" Width="40" AutomationProperties.Name="Notches"
+                             Text="{Binding ScrollNotches, UpdateSourceTrigger=PropertyChanged, ValidatesOnExceptions=True}" ToolTip="How far to turn the wheel. One notch is one click of it."/>
+                    <TextBlock Text="notches" Style="{StaticResource InlineText}" Margin="8,0,0,0"/>
                 </StackPanel>
-            </StackPanel>
+            </WrapPanel>
             <DataTemplate.Triggers>
                 <DataTrigger Binding="{Binding Type}" Value="{x:Static models:ActionType.MouseDown}">
                     <Setter TargetName="HoldPart" Property="Visibility" Value="Collapsed"/>
@@ -132,54 +137,66 @@
         </DataTemplate>
 
         <DataTemplate x:Key="WaitStepTemplate" DataType="{x:Type models:MacroAction}">
-            <StackPanel Orientation="Horizontal">
+            <WrapPanel ItemHeight="32">
                 <TextBlock Text="Wait" Style="{StaticResource InlineText}" Foreground="{StaticResource TextPrimaryBrush}" Margin="0,0,8,0"/>
-                <TextBox Style="{StaticResource StepInput}" Text="{Binding DelayMs, UpdateSourceTrigger=PropertyChanged}"/>
-                <TextBlock Text="ms, give or take" Style="{StaticResource InlineText}"/>
-                <TextBox Style="{StaticResource StepInput}" Width="52" Text="{Binding RandomJitterMs, UpdateSourceTrigger=PropertyChanged}"
-                         ToolTip="Random variation, so the timing isn't robotic. With 50 give or take 10, each wait is somewhere between 40 and 60 ms, picked anew every time. 0 = always exactly the same."/>
-                <TextBlock Text="ms" Style="{StaticResource InlineText}"/>
-            </StackPanel>
+                <TextBox Style="{StaticResource StepInput}" AutomationProperties.Name="Wait in ms" Text="{Binding DelayMs, UpdateSourceTrigger=PropertyChanged}"/>
+                <TextBlock Text="ms," Style="{StaticResource InlineText}" Margin="8,0,4,0"/>
+                <StackPanel Orientation="Horizontal">
+                    <TextBlock Text="give or take" Style="{StaticResource InlineText}" Margin="0,0,8,0"/>
+                    <TextBox Style="{StaticResource StepInput}" Width="44" AutomationProperties.Name="Give or take, in ms" Text="{Binding RandomJitterMs, UpdateSourceTrigger=PropertyChanged}"
+                             ToolTip="Random variation, so the timing isn't robotic. With 50 give or take 10, each wait is somewhere between 40 and 60 ms, picked anew every time. 0 = always exactly the same."/>
+                    <TextBlock Text="ms" Style="{StaticResource InlineText}" Margin="8,0,0,0"/>
+                </StackPanel>
+            </WrapPanel>
         </DataTemplate>
 
         <DataTemplate x:Key="MoveStepTemplate" DataType="{x:Type models:MacroAction}">
-            <StackPanel Orientation="Horizontal">
+            <WrapPanel ItemHeight="32">
                 <TextBlock Text="Move mouse" Style="{StaticResource InlineText}" Foreground="{StaticResource TextPrimaryBrush}" Margin="0,0,8,0"/>
-                <TextBox Style="{StaticResource StepInput}" Text="{Binding MoveX, UpdateSourceTrigger=PropertyChanged}" ToolTip="Pixels right (negative = left)"/>
-                <TextBlock Text="right," Style="{StaticResource InlineText}"/>
-                <TextBox Style="{StaticResource StepInput}" Text="{Binding MoveY, UpdateSourceTrigger=PropertyChanged}" ToolTip="Pixels down (negative = up)"/>
-                <TextBlock Text="down (px)" Style="{StaticResource InlineText}"/>
-            </StackPanel>
+                <StackPanel Orientation="Horizontal" Margin="0,0,12,0">
+                    <TextBox Style="{StaticResource StepInput}" AutomationProperties.Name="Pixels sideways" Text="{Binding DistanceX, UpdateSourceTrigger=PropertyChanged, ValidatesOnExceptions=True}"
+                             ToolTip="How many pixels to the side (0 = none)"/>
+                    <ComboBox Style="{StaticResource StepCombo}" Width="76" Margin="6,0,0,0" AutomationProperties.Name="Left or right"
+                              ItemsSource="{x:Static ed:StepChoices.SidewaysDirections}" SelectedValue="{Binding MovesLeft}"/>
+                </StackPanel>
+                <StackPanel Orientation="Horizontal">
+                    <TextBox Style="{StaticResource StepInput}" AutomationProperties.Name="Pixels up or down" Text="{Binding DistanceY, UpdateSourceTrigger=PropertyChanged, ValidatesOnExceptions=True}"
+                             ToolTip="How many pixels up or down (0 = none)"/>
+                    <ComboBox Style="{StaticResource StepCombo}" Width="76" Margin="6,0,0,0" AutomationProperties.Name="Up or down"
+                              ItemsSource="{x:Static ed:StepChoices.UpDownDirections}" SelectedValue="{Binding MovesUp}"/>
+                    <TextBlock Text="pixels" Style="{StaticResource InlineText}"/>
+                </StackPanel>
+            </WrapPanel>
         </DataTemplate>
 
         <DataTemplate x:Key="TextStepTemplate" DataType="{x:Type models:MacroAction}">
             <DockPanel>
                 <TextBlock Text="Type" Style="{StaticResource InlineText}" Foreground="{StaticResource TextPrimaryBrush}" Margin="0,0,8,0"/>
-                <TextBox Style="{StaticResource InputSm}" TextAlignment="Left" Padding="8,0" MinWidth="220" MaxWidth="420" HorizontalAlignment="Left"
+                <TextBox Style="{StaticResource InputSm}" TextAlignment="Left" Padding="8,0" MinWidth="120" MaxWidth="420" HorizontalAlignment="Left" AutomationProperties.Name="Text to type"
                          Tag="Text to type, e.g. gg wp" Text="{Binding TextContent, UpdateSourceTrigger=PropertyChanged}"
                          ToolTip="Typed letter by letter, the same on every keyboard layout"/>
             </DockPanel>
         </DataTemplate>
 
         <DataTemplate x:Key="MediaStepTemplate" DataType="{x:Type models:MacroAction}">
-            <StackPanel Orientation="Horizontal">
+            <WrapPanel ItemHeight="32">
                 <TextBlock Text="Media key" Style="{StaticResource InlineText}" Foreground="{StaticResource TextPrimaryBrush}" Margin="0,0,8,0"/>
-                <ComboBox Style="{StaticResource StepCombo}" Width="160" ItemsSource="{x:Static ed:StepChoices.MediaCommands}" SelectedValue="{Binding MediaCommand}"/>
-            </StackPanel>
+                <ComboBox Style="{StaticResource StepCombo}" Width="160" AutomationProperties.Name="Media key" ItemsSource="{x:Static ed:StepChoices.MediaCommands}" SelectedValue="{Binding MediaCommand}"/>
+            </WrapPanel>
         </DataTemplate>
 
         <!-- Move the pointer to an exact spot on the screen -->
         <DataTemplate x:Key="MoveToStepTemplate" DataType="{x:Type models:MacroAction}">
-            <StackPanel Orientation="Horizontal">
+            <WrapPanel ItemHeight="32">
                 <TextBlock Text="Move mouse to" Style="{StaticResource InlineText}" Foreground="{StaticResource TextPrimaryBrush}" Margin="0,0,8,0"/>
-                <TextBox Style="{StaticResource StepInput}" Text="{Binding MoveX, UpdateSourceTrigger=PropertyChanged}" ToolTip="Pixels from the left edge of the main screen"/>
+                <TextBox Style="{StaticResource StepInput}" AutomationProperties.Name="Pixels from the left edge" Text="{Binding MoveX, UpdateSourceTrigger=PropertyChanged}" ToolTip="Pixels from the left edge of the main screen"/>
                 <TextBlock Text="," Style="{StaticResource InlineText}" Margin="4,0,8,0"/>
-                <TextBox Style="{StaticResource StepInput}" Text="{Binding MoveY, UpdateSourceTrigger=PropertyChanged}" ToolTip="Pixels from the top edge of the main screen"/>
-                <Button Style="{StaticResource SecondaryButton}" Height="28" Padding="10,0" FontSize="12" Margin="10,0,0,0" Click="StepPick_Click"
+                <TextBox Style="{StaticResource StepInput}" AutomationProperties.Name="Pixels from the top edge" Text="{Binding MoveY, UpdateSourceTrigger=PropertyChanged}" ToolTip="Pixels from the top edge of the main screen"/>
+                <Button Style="{StaticResource SecondaryButton}" Height="28" Padding="10,0" FontSize="12" Margin="10,0,0,0" AutomationProperties.Name="Pick the spot on the screen" Click="StepPick_Click"
                         ToolTip="Click, then click the spot on your screen (right click or Esc cancels)">
                     <TextBlock x:Name="PickText" Text="Pick"/>
                 </Button>
-            </StackPanel>
+            </WrapPanel>
             <DataTemplate.Triggers>
                 <DataTrigger Binding="{Binding IsCapturingKey}" Value="True">
                     <Setter TargetName="PickText" Property="Text" Value="Click the spot…"/>
@@ -190,25 +207,29 @@
 
         <!-- Wait until one screen pixel has a colour (e.g. an ability icon lighting up) -->
         <DataTemplate x:Key="PixelStepTemplate" DataType="{x:Type models:MacroAction}">
-            <StackPanel Orientation="Horizontal">
+            <WrapPanel ItemHeight="32">
                 <TextBlock Text="Wait for pixel" Style="{StaticResource InlineText}" Foreground="{StaticResource TextPrimaryBrush}" Margin="0,0,8,0"/>
-                <TextBox Style="{StaticResource StepInput}" Width="50" Text="{Binding MoveX, UpdateSourceTrigger=PropertyChanged}" ToolTip="Pixels from the left edge of the main screen"/>
+                <TextBox Style="{StaticResource StepInput}" Width="50" AutomationProperties.Name="Pixels from the left edge" Text="{Binding MoveX, UpdateSourceTrigger=PropertyChanged}" ToolTip="Pixels from the left edge of the main screen"/>
                 <TextBlock Text="," Style="{StaticResource InlineText}" Margin="4,0,8,0"/>
-                <TextBox Style="{StaticResource StepInput}" Width="50" Text="{Binding MoveY, UpdateSourceTrigger=PropertyChanged}" ToolTip="Pixels from the top edge of the main screen"/>
-                <TextBlock Text="is" Style="{StaticResource InlineText}"/>
-                <Border Width="20" Height="20" CornerRadius="{StaticResource RadiusSm}" BorderBrush="{StaticResource BorderStrongBrush}" BorderThickness="1"
-                        Background="{Binding TextContent, Converter={StaticResource HexBrush}}" Margin="0,0,6,0" VerticalAlignment="Center"/>
-                <TextBox Style="{StaticResource StepInput}" Width="78" Tag="#RRGGBB" Text="{Binding TextContent, UpdateSourceTrigger=PropertyChanged}"
-                         ToolTip="The colour to wait for, e.g. #FFCC00. Close matches count."/>
-                <TextBlock Text="up to" Style="{StaticResource InlineText}"/>
-                <TextBox Style="{StaticResource StepInput}" Text="{Binding DelayMs, UpdateSourceTrigger=PropertyChanged}"
-                         ToolTip="If the colour hasn't shown up after this long, the rest of the macro is skipped (0 = wait forever)"/>
-                <TextBlock Text="ms" Style="{StaticResource InlineText}"/>
-                <Button Style="{StaticResource SecondaryButton}" Height="28" Padding="10,0" FontSize="12" Margin="2,0,0,0" Click="StepPick_Click"
+                <TextBox Style="{StaticResource StepInput}" Width="50" AutomationProperties.Name="Pixels from the top edge" Text="{Binding MoveY, UpdateSourceTrigger=PropertyChanged}" ToolTip="Pixels from the top edge of the main screen"/>
+                <StackPanel Orientation="Horizontal">
+                    <TextBlock Text="is" Style="{StaticResource InlineText}"/>
+                    <Border Width="20" Height="20" CornerRadius="{StaticResource RadiusSm}" BorderBrush="{StaticResource BorderStrongBrush}" BorderThickness="1"
+                            Background="{Binding TextContent, Converter={StaticResource HexBrush}}" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                    <TextBox Style="{StaticResource StepInput}" Width="72" Tag="#RRGGBB" AutomationProperties.Name="Colour to wait for" Text="{Binding TextContent, UpdateSourceTrigger=PropertyChanged}"
+                             ToolTip="The colour to wait for, e.g. #FFCC00. Close matches count."/>
+                </StackPanel>
+                <StackPanel Orientation="Horizontal">
+                    <TextBlock Text="up to" Style="{StaticResource InlineText}"/>
+                    <TextBox Style="{StaticResource StepInput}" AutomationProperties.Name="Wait at most, in ms" Text="{Binding DelayMs, UpdateSourceTrigger=PropertyChanged}"
+                             ToolTip="If the colour hasn't shown up after this long, the rest of the macro is skipped (0 = wait forever)"/>
+                    <TextBlock Text="ms" Style="{StaticResource InlineText}"/>
+                </StackPanel>
+                <Button Style="{StaticResource SecondaryButton}" Height="28" Padding="10,0" FontSize="12" Margin="2,0,0,0" AutomationProperties.Name="Pick the pixel on the screen" Click="StepPick_Click"
                         ToolTip="Click, then click the pixel on your screen: its position and colour are filled in (right click or Esc cancels)">
                     <TextBlock x:Name="PickText" Text="Pick"/>
                 </Button>
-            </StackPanel>
+            </WrapPanel>
             <DataTemplate.Triggers>
                 <DataTrigger Binding="{Binding IsCapturingKey}" Value="True">
                     <Setter TargetName="PickText" Property="Text" Value="Click the pixel…"/>
@@ -219,11 +240,11 @@
 
         <!-- Repeat block: everything between this row and its "End of repeat" row -->
         <DataTemplate x:Key="RepeatStartStepTemplate" DataType="{x:Type models:MacroAction}">
-            <StackPanel Orientation="Horizontal">
+            <WrapPanel ItemHeight="32">
                 <TextBlock Text="Repeat the steps below" Style="{StaticResource InlineText}" Foreground="{StaticResource TextPrimaryBrush}" Margin="0,0,8,0"/>
-                <TextBox Style="{StaticResource StepInput}" Width="52" Text="{Binding RepeatCount, UpdateSourceTrigger=PropertyChanged}"/>
+                <TextBox Style="{StaticResource StepInput}" Width="52" AutomationProperties.Name="How many times" Text="{Binding RepeatCount, UpdateSourceTrigger=PropertyChanged}"/>
                 <TextBlock Text="times" Style="{StaticResource InlineText}"/>
-            </StackPanel>
+            </WrapPanel>
         </DataTemplate>
 
         <DataTemplate x:Key="RepeatEndStepTemplate" DataType="{x:Type models:MacroAction}">
@@ -250,7 +271,7 @@
 
         <!-- One step row: number, icon, inline editor, row actions -->
         <DataTemplate x:Key="StepRowTemplate" DataType="{x:Type models:MacroAction}">
-            <controls:SmoothBorder x:Name="Row" Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="{StaticResource RadiusMd}" Padding="10,8" Margin="{Binding Depth, Converter={StaticResource DepthMargin}}">
+            <controls:SmoothBorder x:Name="Row" Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="{StaticResource RadiusMd}" Padding="10,6" Margin="{Binding Depth, Converter={StaticResource DepthMargin}}">
                 <Grid>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="26"/>
@@ -259,26 +280,26 @@
                         <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
                     <!-- The step number doubles as the drag handle (see StepGrip_MouseDown / ActionsList_MouseMove) -->
-                    <Border Background="Transparent" Margin="-10,-8,0,-8" Padding="10,0,0,0" Cursor="SizeNS" ToolTip="Drag to reorder"
+                    <Border Background="Transparent" Margin="-10,-6,0,-6" Padding="10,0,0,0" Cursor="SizeNS" ToolTip="Drag to reorder"
                             MouseLeftButtonDown="StepGrip_MouseDown">
                         <TextBlock Text="{Binding (ItemsControl.AlternationIndex), RelativeSource={RelativeSource TemplatedParent}, Converter={StaticResource IndexPlusOne}}"
                                    FontSize="12" FontFamily="{StaticResource MonoFont}" Foreground="{StaticResource TextMutedBrush}" VerticalAlignment="Center"/>
                     </Border>
-                    <Border Grid.Column="1" Style="{StaticResource IconTile}" Margin="0,0,12,0">
+                    <Border Grid.Column="1" Style="{StaticResource IconTile}" Margin="0,0,10,0">
                         <controls:AppIcon IconKey="{Binding IconKey}" Size="16" Foreground="{DynamicResource AccentTextBrush}"/>
                     </Border>
                     <ContentControl Grid.Column="2" Content="{Binding}" ContentTemplateSelector="{StaticResource StepSelector}" VerticalAlignment="Center" Focusable="False"/>
-                    <StackPanel x:Name="RowActions" Grid.Column="3" Orientation="Horizontal" Opacity="0" Margin="8,0,0,0">
-                        <Button Style="{StaticResource IconButton}" Click="StepDuplicate_Click" ToolTip="Duplicate">
+                    <StackPanel x:Name="RowActions" Grid.Column="3" Orientation="Horizontal" Opacity="0" Margin="4,0,0,0">
+                        <Button Style="{StaticResource IconButton}" Click="StepDuplicate_Click" ToolTip="Duplicate" AutomationProperties.Name="Duplicate step">
                             <controls:AppIcon IconKey="copy" Size="16"/>
                         </Button>
-                        <Button Style="{StaticResource IconButton}" Click="StepMoveUp_Click" ToolTip="Move up">
+                        <Button Style="{StaticResource IconButton}" Click="StepMoveUp_Click" ToolTip="Move up" AutomationProperties.Name="Move up">
                             <controls:AppIcon IconKey="arrow-up" Size="16"/>
                         </Button>
-                        <Button Style="{StaticResource IconButton}" Click="StepMoveDown_Click" ToolTip="Move down">
+                        <Button Style="{StaticResource IconButton}" Click="StepMoveDown_Click" ToolTip="Move down" AutomationProperties.Name="Move down">
                             <controls:AppIcon IconKey="arrow-down" Size="16"/>
                         </Button>
-                        <Button Style="{StaticResource DangerIconButton}" Click="StepDelete_Click" ToolTip="Remove">
+                        <Button Style="{StaticResource DangerIconButton}" Click="StepDelete_Click" ToolTip="Remove" AutomationProperties.Name="Remove step">
                             <controls:AppIcon IconKey="trash-2" Size="16"/>
                         </Button>
                     </StackPanel>
@@ -302,6 +323,10 @@
                         </BeginStoryboard>
                     </Trigger.ExitActions>
                 </Trigger>
+                <!-- Reached with Tab: the buttons have to be visible too -->
+                <Trigger SourceName="Row" Property="IsKeyboardFocusWithin" Value="True">
+                    <Setter TargetName="RowActions" Property="Opacity" Value="1"/>
+                </Trigger>
                 <!-- The row being dragged to a new position -->
                 <DataTrigger Binding="{Binding IsDragging}" Value="True">
                     <Setter TargetName="Row" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
@@ -322,7 +347,7 @@
         <!-- Breadcrumb: "← Macros / New macro". The window's own caption buttons sit on top at the right. -->
         <StackPanel Orientation="Horizontal" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="16,0,0,0">
             <Button Style="{StaticResource GhostButtonSm}" Margin="0" Padding="8,0" Click="CancelBtn_Click"
-                    ToolTip="Back to your macros without saving" AutomationProperties.Name="Back to macros">
+                    ToolTip="Back to your macros without saving (Esc)" AutomationProperties.Name="Back to macros">
                 <StackPanel Orientation="Horizontal">
                     <controls:AppIcon IconKey="arrow-left" Size="12" Margin="0,0,8,0"/>
                     <TextBlock Text="Macros" VerticalAlignment="Center"/>
@@ -333,7 +358,7 @@
         </StackPanel>
 
         <!-- Name -->
-        <TextBox x:Name="TxtName" Grid.Row="1" Style="{StaticResource TitleInput}" Tag="Name your macro" Margin="24,0,24,20" MaxWidth="560" HorizontalAlignment="Left" MinWidth="320"/>
+        <TextBox x:Name="TxtName" Grid.Row="1" Style="{StaticResource TitleInput}" Tag="Name your macro" AutomationProperties.Name="Macro name" Margin="24,0,24,20" MaxWidth="560" HorizontalAlignment="Left" MinWidth="320"/>
 
         <!-- Body -->
         <Grid Grid.Row="2" Margin="24,0,24,0">
@@ -358,7 +383,7 @@
                                 </StackPanel>
                             </StackPanel>
 
-                            <Button x:Name="HotkeyBox" Click="HotkeyBox_Click" Cursor="Hand" FocusVisualStyle="{x:Null}" AutomationProperties.Name="Hotkey" ToolTip="Click, then press the key (or key combination, or mouse side button) that should start this macro. Ctrl, Shift and Alt must match exactly: a macro on L does not fire on Ctrl+L.">
+                            <Button x:Name="HotkeyBox" Click="HotkeyBox_Click" Cursor="Hand" FocusVisualStyle="{StaticResource FocusRing}" AutomationProperties.Name="Hotkey" ToolTip="Click, then press the key (or key combination, or mouse side button) that should start this macro. Ctrl, Shift and Alt must match exactly: a macro on L does not fire on Ctrl+L.">
                                 <Button.Template>
                                     <ControlTemplate TargetType="{x:Type Button}">
                                         <controls:SmoothBorder x:Name="Bd" Background="{StaticResource BgBrush}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="{StaticResource RadiusMd}" MinHeight="56" Padding="14,10">
@@ -384,7 +409,7 @@
                                 <TextBlock x:Name="HotkeyHint" Text="Combinations work too: hold Ä + Ö and press L. Mouse side buttons work as well."
                                            Style="{StaticResource Hint}" Margin="0,0,56,0"/>
                                 <Button x:Name="BtnClearHotkey" Style="{StaticResource GhostButtonSm}" Margin="0" HorizontalAlignment="Right" VerticalAlignment="Top"
-                                        Content="Clear" Click="ClearHotkey_Click"/>
+                                        Content="Clear" AutomationProperties.Name="Clear the hotkey" Click="ClearHotkey_Click"/>
                             </Grid>
 
                             <!-- Conflict warning -->
@@ -423,7 +448,7 @@
                                     <StackPanel Orientation="Horizontal">
                                         <TextBlock Text="Repeat" FontWeight="SemiBold" VerticalAlignment="Center"/>
                                         <TextBox x:Name="TxtRepeatCount" Style="{StaticResource InputSm}" Width="52"
-                                                 Margin="8,0" Text="3" GotKeyboardFocus="TxtRepeatCount_GotFocus"/>
+                                                 Margin="8,0" Text="3" AutomationProperties.Name="How many times" GotKeyboardFocus="TxtRepeatCount_GotFocus"/>
                                         <TextBlock Text="times" FontWeight="SemiBold" VerticalAlignment="Center"/>
                                     </StackPanel>
                                     <TextBlock Text="Plays the steps several times in a row." Style="{StaticResource Hint}"/>
@@ -462,7 +487,7 @@
                     </controls:SmoothBorder>
 
                     <!-- More options -->
-                    <ToggleButton x:Name="MoreToggle" Cursor="Hand" FocusVisualStyle="{x:Null}" AutomationProperties.Name="More options" Checked="MoreToggle_Changed" Unchecked="MoreToggle_Changed">
+                    <ToggleButton x:Name="MoreToggle" Cursor="Hand" FocusVisualStyle="{StaticResource FocusRing}" AutomationProperties.Name="More options" Checked="MoreToggle_Changed" Unchecked="MoreToggle_Changed">
                         <ToggleButton.Template>
                             <ControlTemplate TargetType="{x:Type ToggleButton}">
                                 <Border Background="Transparent" Padding="4,6">
@@ -485,86 +510,15 @@
                     <controls:SmoothBorder x:Name="MorePanel" Style="{StaticResource Card}" Margin="0,6,0,0" Visibility="Collapsed">
                         <StackPanel>
                             <TextBlock Text="Note" Style="{StaticResource FieldLabel}"/>
-                            <TextBox x:Name="TxtDescription" Style="{StaticResource Input}" Tag="What it's for (optional)" Margin="0,0,0,14"/>
+                            <TextBox x:Name="TxtDescription" Style="{StaticResource Input}" Tag="What it's for (optional)" AutomationProperties.Name="Note" Margin="0,0,0,14"/>
 
                             <TextBlock Text="Category" Style="{StaticResource FieldLabel}" ToolTip="A label shown under the name in the macro list (e.g. Destiny 2, Utility). Only for your overview."/>
-                            <TextBox x:Name="TxtCategory" Style="{StaticResource Input}" Tag="General" Margin="0,0,0,14"/>
+                            <TextBox x:Name="TxtCategory" Style="{StaticResource Input}" Tag="e.g. Destiny 2 (optional)" AutomationProperties.Name="Category" Margin="0,0,0,14"/>
 
                             <TextBlock Text="Only while this app is in front" Style="{StaticResource FieldLabel}"
                                        ToolTip="Limit the hotkey to one game or program: it does nothing anywhere else, and a running loop stops when you switch away. Any app = works everywhere."/>
-                            <Button x:Name="AppPickerBtn" Style="{StaticResource PickerButton}" Click="AppPicker_Click"
-                                    ToolTip="Pick the game or app this macro is for. Elsewhere the hotkey does nothing.">
-                                <Grid>
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="Auto"/>
-                                        <ColumnDefinition Width="*"/>
-                                        <ColumnDefinition Width="Auto"/>
-                                    </Grid.ColumnDefinitions>
-                                    <Grid Width="20" Height="20" Margin="0,0,10,0" VerticalAlignment="Center">
-                                        <controls:AppIcon x:Name="AppPickerGlyph" IconKey="apps" Size="16" Foreground="{StaticResource TextMutedBrush}"/>
-                                        <Image x:Name="AppPickerImage" Width="20" Height="20" RenderOptions.BitmapScalingMode="HighQuality" Visibility="Collapsed"/>
-                                    </Grid>
-                                    <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                                        <TextBlock x:Name="AppPickerText" Text="Any app" TextTrimming="CharacterEllipsis"/>
-                                        <TextBlock x:Name="AppPickerSub" FontSize="12" Foreground="{StaticResource TextMutedBrush}" TextTrimming="CharacterEllipsis" Visibility="Collapsed"/>
-                                    </StackPanel>
-                                    <controls:AppIcon Grid.Column="2" IconKey="chevron-down" Size="12" Foreground="{StaticResource TextSecondaryBrush}" Margin="8,0,0,0"/>
-                                </Grid>
-                            </Button>
-
-                            <Popup x:Name="AppPopup" PlacementTarget="{Binding ElementName=AppPickerBtn}" Placement="Bottom" VerticalOffset="4"
-                                   StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade" Closed="AppPopup_Closed">
-                                <controls:SmoothBorder Style="{StaticResource PopupPanel}" Width="340">
-                                    <StackPanel>
-                                        <Grid Margin="2,2,2,6">
-                                            <TextBox x:Name="TxtAppSearch" Style="{StaticResource Input}" Padding="32,0,10,0" Tag="Search running apps"
-                                                     TextChanged="TxtAppSearch_TextChanged" PreviewKeyDown="TxtAppSearch_PreviewKeyDown"/>
-                                            <controls:AppIcon IconKey="search" Size="16" Foreground="{StaticResource TextMutedBrush}" HorizontalAlignment="Left" Margin="11,0,0,0" IsHitTestVisible="False"/>
-                                        </Grid>
-
-                                        <TextBlock Text="RUNNING NOW" Style="{StaticResource SectionLabel}" Margin="10,4,0,4"/>
-                                        <Grid>
-                                            <ListBox x:Name="AppList" Style="{StaticResource PlainList}" ItemContainerStyle="{StaticResource PickerItem}" MaxHeight="264"
-                                                     PreviewMouseLeftButtonUp="AppList_PreviewMouseLeftButtonUp">
-                                                <ListBox.ItemTemplate>
-                                                    <DataTemplate DataType="{x:Type ed:RunningApp}">
-                                                        <Grid>
-                                                            <Grid.ColumnDefinitions>
-                                                                <ColumnDefinition Width="Auto"/>
-                                                                <ColumnDefinition Width="*"/>
-                                                            </Grid.ColumnDefinitions>
-                                                            <Grid Width="20" Height="20" Margin="0,0,10,0" VerticalAlignment="Center">
-                                                                <controls:AppIcon IconKey="apps" Size="16" Foreground="{StaticResource TextMutedBrush}"/>
-                                                                <Image Source="{Binding Icon}" Width="20" Height="20" RenderOptions.BitmapScalingMode="HighQuality"/>
-                                                            </Grid>
-                                                            <StackPanel Grid.Column="1">
-                                                                <TextBlock Text="{Binding DisplayName}" FontSize="13" TextTrimming="CharacterEllipsis"/>
-                                                                <TextBlock Text="{Binding ExeName}" FontSize="12" Foreground="{StaticResource TextMutedBrush}" TextTrimming="CharacterEllipsis"/>
-                                                            </StackPanel>
-                                                        </Grid>
-                                                    </DataTemplate>
-                                                </ListBox.ItemTemplate>
-                                            </ListBox>
-                                            <TextBlock x:Name="AppListStatus" Text="Looking for open apps…" Style="{StaticResource Caption}" Margin="10,10" TextWrapping="Wrap"/>
-                                        </Grid>
-
-                                        <Border Height="1" Background="{StaticResource BorderStrongBrush}" Margin="4,6"/>
-                                        <Button Style="{StaticResource GhostButton}" Padding="10,0" HorizontalAlignment="Stretch" Click="AppAny_Click">
-                                            <StackPanel Orientation="Horizontal">
-                                                <controls:AppIcon IconKey="monitor" Size="16" Margin="0,0,10,0"/>
-                                                <TextBlock Text="Any app (works everywhere)" VerticalAlignment="Center"/>
-                                            </StackPanel>
-                                        </Button>
-                                        <Button Style="{StaticResource GhostButton}" Padding="10,0" HorizontalAlignment="Stretch" Click="AppBrowse_Click"
-                                                ToolTip="For a game that isn't running right now">
-                                            <StackPanel Orientation="Horizontal">
-                                                <controls:AppIcon IconKey="folder-open" Size="16" Margin="0,0,10,0"/>
-                                                <TextBlock Text="Browse for an .exe…" VerticalAlignment="Center"/>
-                                            </StackPanel>
-                                        </Button>
-                                    </StackPanel>
-                                </controls:SmoothBorder>
-                            </Popup>
+                            <controls:AppPicker x:Name="AppBox" AppChanged="AppBox_AppChanged"
+                                                ToolTip="Pick the game or app this macro is for. Elsewhere the hotkey does nothing."/>
 
                             <Border Style="{StaticResource Divider}" Margin="0,16"/>
 
@@ -585,7 +539,7 @@
 
                             <StackPanel x:Name="ArmingConfigPanel" Visibility="Collapsed" Margin="0,14,0,0">
                                 <TextBlock Text="Group" Style="{StaticResource FieldLabel}"/>
-                                <TextBox x:Name="TxtArmingGroup" Style="{StaticResource Input}" Tag="e.g. Skate modes" TextChanged="TxtArmingGroup_TextChanged"/>
+                                <TextBox x:Name="TxtArmingGroup" Style="{StaticResource Input}" Tag="e.g. Skate modes" AutomationProperties.Name="Mode group" TextChanged="TxtArmingGroup_TextChanged"/>
                                 <WrapPanel x:Name="GroupSuggestions" Margin="0,6,0,0"/>
                                 <Border x:Name="GroupMembersBox" Style="{StaticResource Callout}" Margin="0,8,0,0" Visibility="Collapsed">
                                     <Grid>
@@ -606,14 +560,14 @@
                                     </Grid.ColumnDefinitions>
                                     <StackPanel>
                                         <TextBlock Text="Switch key" Style="{StaticResource FieldLabel}"/>
-                                        <Button x:Name="ArmKeyBtn" Style="{StaticResource KeyButton}" Height="32" MinWidth="84" HorizontalAlignment="Left" Click="ArmKey_Click"
+                                        <Button x:Name="ArmKeyBtn" AutomationProperties.Name="Switch key" Style="{StaticResource KeyButton}" Height="32" MinWidth="84" HorizontalAlignment="Left" Click="ArmKey_Click"
                                                 ToolTip="Click, then press the key that makes this mode active">
                                             <TextBlock x:Name="ArmKeyText" Text="Set key" FontWeight="SemiBold" FontSize="13"/>
                                         </Button>
                                     </StackPanel>
                                     <StackPanel Grid.Column="2">
                                         <TextBlock Text="Mode name" Style="{StaticResource FieldLabel}"/>
-                                        <TextBox x:Name="TxtArmingName" Style="{StaticResource Input}" Tag="e.g. Wellskate"/>
+                                        <TextBox x:Name="TxtArmingName" Style="{StaticResource Input}" Tag="e.g. Wellskate" AutomationProperties.Name="Mode name"/>
                                     </StackPanel>
                                 </Grid>
                                 <TextBlock Text="Pressing the switch key makes this macro the active one in its group. The key still reaches the game."
@@ -636,13 +590,16 @@
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                         <Border Style="{StaticResource StepNumber}"><TextBlock Text="3" Style="{StaticResource StepNumberText}"/></Border>
-                        <StackPanel>
-                            <TextBlock Text="Steps" Style="{StaticResource H3}"/>
-                            <TextBlock x:Name="TxtTimelineSummary" Text="What it does, top to bottom." Style="{StaticResource Hint}"/>
-                        </StackPanel>
+                        <TextBlock Text="Steps" Style="{StaticResource H3}" VerticalAlignment="Center"/>
                     </StackPanel>
+                    <!-- A line of its own: beside the buttons there is no room for it in a small window -->
+                    <TextBlock x:Name="TxtTimelineSummary" Grid.Row="1" Grid.ColumnSpan="2" Text="What it does, top to bottom." Style="{StaticResource Hint}" Margin="32,4,0,0"/>
 
                     <StackPanel x:Name="StepToolbar" Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                         <controls:SmoothBorder Style="{StaticResource SegmentGroup}" Margin="0,0,8,0">
@@ -711,7 +668,7 @@
 
                 <controls:SmoothBorder Grid.Row="1" Style="{StaticResource Card}" Padding="8">
                     <Grid>
-                        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto">
+                        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                             <ItemsControl x:Name="ActionsList" ItemTemplate="{StaticResource StepRowTemplate}" AlternationCount="100000" Focusable="False"
                                           MouseMove="ActionsList_MouseMove" MouseLeftButtonUp="ActionsList_MouseUp" LostMouseCapture="ActionsList_LostCapture"/>
                         </ScrollViewer>
@@ -719,11 +676,11 @@
                         <!-- Recording banner -->
                         <Border x:Name="RecordingBanner" Style="{StaticResource Callout}" VerticalAlignment="Bottom" Margin="4"
                                 Background="{StaticResource DangerSubtleBrush}" Visibility="Collapsed">
-                            <StackPanel Orientation="Horizontal">
+                            <DockPanel>
                                 <Ellipse Width="8" Height="8" Fill="{StaticResource DangerBrush}" Margin="0,0,10,0" VerticalAlignment="Center"/>
                                 <TextBlock Text="Recording — switch to your game and do the sequence. Clicks on this window aren't recorded."
                                            FontSize="12" Foreground="{StaticResource TextPrimaryBrush}" TextWrapping="Wrap"/>
-                            </StackPanel>
+                            </DockPanel>
                         </Border>
 
                         <!-- Getting started: shown while there are no steps -->
@@ -762,16 +719,16 @@
 
         <!-- Footer -->
         <Border Grid.Row="3" Background="{StaticResource SidebarBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,1,0,0" Padding="24,14">
-            <Grid>
-                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+            <DockPanel>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="16,0,0,0">
+                    <Button Style="{StaticResource SecondaryButton}" Content="Cancel" MinWidth="84" Margin="0,0,8,0" Click="CancelBtn_Click" ToolTip="Back without saving (Esc)"/>
+                    <Button x:Name="BtnSave" Style="{StaticResource PrimaryButton}" Content="Save macro" MinWidth="110" Click="SaveBtn_Click" ToolTip="Save (Ctrl+S)"/>
+                </StackPanel>
+                <DockPanel VerticalAlignment="Center">
                     <controls:AppIcon x:Name="FooterIcon" IconKey="alert" Size="16" Foreground="{StaticResource TextMutedBrush}" Margin="0,0,8,0" Visibility="Collapsed"/>
-                    <TextBlock x:Name="TxtFooterHint" Text="" FontSize="12" Foreground="{StaticResource TextMutedBrush}" VerticalAlignment="Center"/>
-                </StackPanel>
-                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                    <Button Style="{StaticResource SecondaryButton}" Content="Cancel" MinWidth="84" Margin="0,0,8,0" Click="CancelBtn_Click"/>
-                    <Button x:Name="BtnSave" Style="{StaticResource PrimaryButton}" Content="Save macro" MinWidth="110" Click="SaveBtn_Click"/>
-                </StackPanel>
-            </Grid>
+                    <TextBlock x:Name="TxtFooterHint" Text="" FontSize="12" Foreground="{StaticResource TextMutedBrush}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                </DockPanel>
+            </DockPanel>
         </Border>
     </Grid>
 </UserControl>

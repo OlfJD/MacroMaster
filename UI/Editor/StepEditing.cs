@@ -41,6 +41,11 @@ public static class StepChoices
         new(MouseButtonType.XButton2, "side button 5"),
     };
 
+    // Values: MacroAction.ScrollsDown, MovesLeft and MovesUp
+    public static List<Choice> ScrollDirections { get; } = new() { new(false, "up"), new(true, "down") };
+    public static List<Choice> SidewaysDirections { get; } = new() { new(true, "left"), new(false, "right") };
+    public static List<Choice> UpDownDirections { get; } = new() { new(true, "up"), new(false, "down") };
+
     /// <summary>Values are the command names <c>InputSimulator.SendMediaCommand</c> understands.</summary>
     public static List<Choice> MediaCommands { get; } = new()
     {

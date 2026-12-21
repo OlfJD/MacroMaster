@@ -71,6 +71,36 @@ public class UpdaterTests
     public void Odd_tags_are_ignored(string tag) => Assert.Null(AppUpdater.ParseVersion(tag));
 
     [Fact]
+    public void An_update_that_does_not_take_is_tried_three_times_a_day_apart()
+    {
+        // A release tagged higher than the version inside it restarted every copy again and again
+        var v = new Version(1, 4, 0);
+        var now = new DateTime(2026, 12, 21, 12, 0, 0, DateTimeKind.Utc);
+        Assert.True(AppUpdater.MayTry(v, null, now));
+
+        AppUpdater.Attempt? last = null;
+        for (int i = 1; i <= AppUpdater.MaxAttempts; i++)
+        {
+            Assert.True(AppUpdater.MayTry(v, last, now));
+            last = AppUpdater.NextAttempt(v, last, now);
+            Assert.Equal(i, last.Count);
+            Assert.False(AppUpdater.MayTry(v, last, now.AddSeconds(30))); // right after the restart
+            now = now.AddDays(1);
+        }
+        Assert.False(AppUpdater.MayTry(v, last, now.AddDays(30)));
+        Assert.True(AppUpdater.MayTry(new Version(1, 4, 1), last, now)); // the next release is a new start
+        Assert.Equal(1, AppUpdater.NextAttempt(new Version(1, 4, 1), last, now).Count);
+    }
+
+    [Fact]
+    public void Only_a_download_that_holds_a_newer_version_is_installed()
+    {
+        string app = typeof(AppUpdater).Assembly.Location;
+        Assert.False(AppUpdater.IsNewer(app, AppUpdater.CurrentVersion));
+        Assert.True(AppUpdater.IsNewer(app, new Version(1, 0, 0)));
+    }
+
+    [Fact]
     public void The_app_has_a_version_to_compare_with()
         => Assert.True(AppUpdater.CurrentVersion > new Version(1, 0, 0)); // the first GitHub release was v1.0.0
 }

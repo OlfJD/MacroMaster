@@ -37,6 +37,10 @@ public class MacroProfile : INotifyPropertyChanged
     /// <summary>Optional: only fire this profile's macros while one of these apps is in front ("*" = everywhere).</summary>
     public List<string> TargetProcesses { get; set; } = new();
 
+    /// <summary>The apps this profile is limited to, as shown in the main window; "" = it works everywhere.</summary>
+    [JsonIgnore]
+    public string AppsText => TargetProcesses.Any(p => string.IsNullOrWhiteSpace(p) || p == "*") ? string.Empty : string.Join(", ", TargetProcesses);
+
     public ObservableCollection<MacroDefinition> Macros { get; set; } = new();
 
     public event PropertyChangedEventHandler? PropertyChanged;

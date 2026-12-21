@@ -3,10 +3,11 @@ using MacroMaster.Core.Models;
 
 namespace MacroMaster.UI.Windows;
 
-/// <summary>Creates a new profile, or renames an existing one when constructed with it.</summary>
+/// <summary>Creates a new profile, or edits the name and app of an existing one when constructed with it.</summary>
 public partial class NewProfileDialog : Window
 {
     private readonly MacroProfile? _existing;
+    private readonly string _appBefore;
 
     public MacroProfile? CreatedProfile { get; private set; }
 
@@ -20,11 +21,18 @@ public partial class NewProfileDialog : Window
         if (existing != null)
         {
             TxtHeader.Text = "Edit profile";
+            Title = "Edit profile - MacroMaster";
             BtnCreate.Content = "Save";
             TxtProfileName.Text = existing.Name;
-            var proc = existing.TargetProcesses.FirstOrDefault();
-            TxtProcessFilter.Text = proc == "*" ? string.Empty : proc ?? string.Empty;
+            if (existing.AppsText.Length > 0)
+            {
+                AppBox.App = existing.TargetProcesses[0];
+                if (existing.TargetProcesses.Count > 1)
+                    AppHint.Text = $"Works in {existing.AppsText}. Picking another app here replaces them all.";
+            }
         }
+
+        _appBefore = AppBox.App;
 
         Loaded += (_, _) =>
         {
@@ -43,13 +51,12 @@ public partial class NewProfileDialog : Window
         string name = TxtProfileName.Text.Trim();
         if (string.IsNullOrWhiteSpace(name)) name = "New profile";
 
-        string proc = TxtProcessFilter.Text.Trim();
-        if (string.IsNullOrWhiteSpace(proc)) proc = "*";
+        var apps = new List<string> { AppBox.App.Length == 0 ? "*" : AppBox.App };
 
         if (_existing != null)
         {
             _existing.Name = name;
-            _existing.TargetProcesses = new List<string> { proc };
+            if (AppBox.App != _appBefore) _existing.TargetProcesses = apps; // otherwise a list of several apps stays
             CreatedProfile = _existing;
         }
         else
@@ -59,7 +66,7 @@ public partial class NewProfileDialog : Window
                 Name = name,
                 IconKey = "gamepad-2",
                 IsActive = true,
-                TargetProcesses = new List<string> { proc }
+                TargetProcesses = apps
             };
         }
 

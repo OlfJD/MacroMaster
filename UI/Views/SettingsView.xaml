@@ -67,8 +67,8 @@
                                            Style="{StaticResource Hint}"/>
                             </StackPanel>
                             <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
-                                <TextBox x:Name="TxtEngineToggle" Style="{StaticResource HotkeyBox}" Text="F12" Tag="None"/>
-                                <Button x:Name="BtnCaptureEngineToggle" Style="{StaticResource CaptureButton}" Content="Capture" Click="BtnCaptureEngineToggle_Click" ToolTip="Click, then press a key"/>
+                                <TextBox x:Name="TxtEngineToggle" Style="{StaticResource HotkeyBox}" Text="F12" Tag="None" AutomationProperties.Name="Engine on / off key"/>
+                                <Button x:Name="BtnCaptureEngineToggle" Style="{StaticResource CaptureButton}" Content="Capture" AutomationProperties.Name="Capture the engine on / off key" Click="BtnCaptureEngineToggle_Click" ToolTip="Click, then press a key"/>
                             </StackPanel>
                         </Grid>
 
@@ -89,8 +89,8 @@
                                            Style="{StaticResource Hint}"/>
                             </StackPanel>
                             <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
-                                <TextBox x:Name="TxtQuickOpen" Style="{StaticResource HotkeyBox}" Tag="None"/>
-                                <Button x:Name="BtnCaptureQuickOpen" Style="{StaticResource CaptureButton}" Content="Capture" Click="BtnCaptureQuickOpen_Click" ToolTip="Click, then press a key"/>
+                                <TextBox x:Name="TxtQuickOpen" Style="{StaticResource HotkeyBox}" Tag="None" AutomationProperties.Name="Quick-open key"/>
+                                <Button x:Name="BtnCaptureQuickOpen" Style="{StaticResource CaptureButton}" Content="Capture" AutomationProperties.Name="Capture the quick-open key" Click="BtnCaptureQuickOpen_Click" ToolTip="Click, then press a key"/>
                             </StackPanel>
                         </Grid>
                     </StackPanel>
@@ -138,7 +138,7 @@
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
                             <TextBlock Text="Duration" Style="{StaticResource RowTitle}" VerticalAlignment="Center"/>
-                            <TextBox x:Name="TxtHudDuration" Grid.Column="1" Style="{StaticResource HotkeyBox}" Text="2200"/>
+                            <TextBox x:Name="TxtHudDuration" Grid.Column="1" Style="{StaticResource HotkeyBox}" Text="2200" AutomationProperties.Name="Notification duration in ms"/>
                             <TextBlock Grid.Column="2" Text="ms" Style="{StaticResource Caption}" VerticalAlignment="Center" Margin="8,0,0,0" Width="90"/>
                         </Grid>
 

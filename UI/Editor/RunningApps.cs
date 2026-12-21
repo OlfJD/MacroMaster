@@ -20,6 +20,9 @@ public sealed class RunningApp
 
     /// <summary>Window title when there is one, otherwise the exe name.</summary>
     public string DisplayName => string.IsNullOrWhiteSpace(Title) ? ExeName : Title;
+
+    /// <summary>What a screen reader says for its row in the picker.</summary>
+    public override string ToString() => DisplayName;
 }
 
 public static class RunningApps

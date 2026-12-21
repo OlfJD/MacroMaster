@@ -7,6 +7,7 @@ using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using System.Windows.Threading;
+using MacroMaster.Core;
 using MacroMaster.Core.Engine;
 
 namespace MacroMaster.UI;
@@ -21,6 +22,11 @@ namespace MacroMaster.UI;
 ///
 /// Releases must be tagged with a version higher than the csproj &lt;Version&gt; (e.g. v1.2.0) and
 /// carry a .zip whose files include MacroMaster.exe. Dev builds (Debug) never update themselves.
+///
+/// An update that doesn't take must not repeat forever: a release tagged v1.4.0 that still holds
+/// 1.3.1 made every copy download, install and restart again and again. So the version inside the
+/// download has to be newer than this one, and each version is tried <see cref="MaxAttempts"/>
+/// times at most, a day apart (see <see cref="MayTry"/>).
 /// </summary>
 public static class AppUpdater
 {
@@ -38,6 +44,8 @@ public static class AppUpdater
     private static Func<bool>? _userBusy, _windowShown;
     private static Action? _shutdown;
     private static string? _readyFolder; // extracted new version waiting to be installed
+    private static Version? _readyVersion;
+    private static bool _retryLogged; // once per start is enough
     private static bool _checking;
 
     private static Version ReadVersion()
@@ -92,9 +100,23 @@ public static class AppUpdater
             var (version, zipUrl) = await GetLatestAsync();
             if (version == null || zipUrl == null || version <= CurrentVersion) return;
             if (!CanWrite(AppContext.BaseDirectory)) return; // e.g. installed under Program Files without admin
+            var last = ReadAttempt();
+            if (!MayTry(version, last, DateTime.UtcNow))
+            {
+                if (!_retryLogged) AppLog.Error($"update {version} didn't take ({last!.Count} of {MaxAttempts} tries, last {last.LastUtc:u}); still on {CurrentVersion}");
+                _retryLogged = true;
+                return;
+            }
 
             string folder = await Task.Run(() => DownloadAndExtract(version, zipUrl));
+            if (!IsNewer(Path.Combine(folder, "MacroMaster.exe"), CurrentVersion))
+            {
+                NoteAttempt(version); // or the same download would be repeated every few hours
+                AppLog.Error($"update skipped: release {version} holds a MacroMaster.exe that isn't newer than {CurrentVersion}");
+                return;
+            }
             _readyFolder = folder;
+            _readyVersion = version;
 
             _applyTimer ??= new DispatcherTimer { Interval = ApplyRetryInterval };
             _applyTimer.Tick -= ApplyTimer_Tick;
@@ -179,12 +201,13 @@ public static class AppUpdater
         if (!_engine.Settings.AutoUpdate) return;
 
         // Only at a quiet moment: never in the middle of a running macro or while the user works in the window
-        bool macroRunning = _engine.Profiles.SelectMany(p => p.Macros).Any(m => m.IsRunning);
-        if (macroRunning || _userBusy?.Invoke() == true) return;
+        if (_engine.IsAnyMacroRunning || _userBusy?.Invoke() == true) return;
 
         _applyTimer?.Stop();
         try
         {
+            // Before anything else: if this can't be written down, the update isn't installed either
+            NoteAttempt(_readyVersion ?? CurrentVersion);
             LaunchInstaller(_readyFolder, reopenWindow: _windowShown?.Invoke() == true);
             _shutdown?.Invoke();
         }
@@ -194,6 +217,47 @@ public static class AppUpdater
             _readyFolder = null;
         }
     }
+
+    #region Not the same update over and over
+
+    internal const int MaxAttempts = 3;
+
+    /// <summary>The last version this copy tried to install, how often and when (update.json in the data folder).</summary>
+    internal sealed record Attempt(string Version, int Count, DateTime LastUtc);
+
+    private static string AttemptFile => Path.Combine(Core.Parsers.MacroJsonSerializer.GetAppDataDirectory(), "update.json");
+
+    /// <summary>
+    /// May this version be installed (again)? A version that was tried before and is still offered
+    /// didn't take: another try a day later, three in all, then only the next release.
+    /// </summary>
+    internal static bool MayTry(Version version, Attempt? last, DateTime nowUtc)
+    {
+        if (last == null || last.Version != version.ToString()) return true;
+        return last.Count < MaxAttempts && nowUtc - last.LastUtc >= TimeSpan.FromDays(1);
+    }
+
+    internal static Attempt NextAttempt(Version version, Attempt? last, DateTime nowUtc) =>
+        new(version.ToString(), last?.Version == version.ToString() ? last.Count + 1 : 1, nowUtc);
+
+    private static Attempt? ReadAttempt()
+    {
+        try { return File.Exists(AttemptFile) ? JsonSerializer.Deserialize<Attempt>(File.ReadAllText(AttemptFile)) : null; }
+        catch (JsonException) { return null; }
+    }
+
+    private static void NoteAttempt(Version version) =>
+        File.WriteAllText(AttemptFile, JsonSerializer.Serialize(NextAttempt(version, ReadAttempt(), DateTime.UtcNow)));
+
+    /// <summary>Is this exe a newer version than <paramref name="current"/>? An exe without version details counts as newer.</summary>
+    internal static bool IsNewer(string exePath, Version current)
+    {
+        var v = FileVersionInfo.GetVersionInfo(exePath);
+        if (v.FileVersion == null) return true;
+        return new Version(v.FileMajorPart, v.FileMinorPart, v.FileBuildPart) > current;
+    }
+
+    #endregion
 
     /// <summary>A hidden batch file: wait for this process to end, copy the new files in, start again.</summary>
     private static void LaunchInstaller(string newFiles, bool reopenWindow)
@@ -210,10 +274,23 @@ public static class AppUpdater
         }
 
         string script = Path.Combine(Path.GetTempPath(), $"MacroMaster-update-{pid}.cmd");
-        // Waits up to ~30 s for a clean exit (settings and profiles are saved on the way out), only then force-quits
-        string content = $"""
+        File.WriteAllText(script, InstallScript(pid, newFiles, appDir, exe, args, updateRoot), new UTF8Encoding(false));
+
+        Process.Start(new ProcessStartInfo("cmd.exe", $"/c \"{script}\"")
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            WindowStyle = ProcessWindowStyle.Hidden,
+            WorkingDirectory = Path.GetTempPath()
+        });
+    }
+
+    /// <summary>Waits up to ~30 s for a clean exit (settings and profiles are saved on the way out), only then force-quits.</summary>
+    internal static string InstallScript(int pid, string newFiles, string appDir, string exe, string args, string updateRoot) => $"""
             @echo off
             chcp 65001 >nul
+            rem Windows' own find and timeout, not Unix tools of the same name (Git Bash puts them first)
+            set "PATH=%SystemRoot%\System32;%PATH%"
             set /a tries=0
             :wait
             tasklist /FI "PID eq {pid}" 2>nul | find "{pid}" >nul
@@ -227,21 +304,20 @@ public static class AppUpdater
             timeout /t 1 /nobreak >nul
             goto wait
             :copy
+            set /a copies=0
+            :again
             xcopy /Y /E /I /Q /R "{newFiles}\*" "{appDir}\" >nul
+            if not errorlevel 1 goto run
+            rem A file still in use (virus scanner): a few more tries before starting what is there
+            set /a copies+=1
+            if %copies% geq 5 goto run
+            timeout /t 2 /nobreak >nul
+            goto again
+            :run
             start "" "{exe}" {args}
             rmdir /s /q "{updateRoot}" >nul 2>&1
             (goto) 2>nul & del "%~f0"
             """;
-        File.WriteAllText(script, content, new UTF8Encoding(false));
-
-        Process.Start(new ProcessStartInfo("cmd.exe", $"/c \"{script}\"")
-        {
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            WindowStyle = ProcessWindowStyle.Hidden,
-            WorkingDirectory = Path.GetTempPath()
-        });
-    }
 
     private static bool CanWrite(string dir)
     {

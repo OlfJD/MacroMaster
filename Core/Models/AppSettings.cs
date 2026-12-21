@@ -89,6 +89,12 @@ public class AppSettings
     /// </summary>
     public bool StartAsAdmin { get; set; } = true;
 
+    /// <summary>
+    /// "As administrator" is on but isn't set up in Windows, and the user has been told so. Said once,
+    /// not at every sign-in; cleared when it works.
+    /// </summary>
+    public bool AdminStartMissingShown { get; set; } = false;
+
     /// <summary>Quietly download and install new versions from GitHub (UI.Updater).</summary>
     public bool AutoUpdate { get; set; } = true;
     public bool MinimizeToTray { get; set; } = true;

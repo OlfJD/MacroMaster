@@ -199,7 +199,15 @@ public partial class MainWindow : Window
             settings.DataVersion = AppSettings.CurrentDataVersion;
         }
         MigrateData(settings, profiles!);
-        if (firstRun) MacroJsonSerializer.SaveProfiles(profiles!, _profilesFilePath);
+        _keepUnreadFile = load.Problem == MacroJsonSerializer.ProfileProblem.Locked;
+        if (firstRun && !_keepUnreadFile)
+        {
+            try { MacroJsonSerializer.SaveProfiles(profiles!, _profilesFilePath); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                Core.AppLog.Error("writing the first profiles.json failed", ex); // the next save tries again
+            }
+        }
 
         _hudOverlay = new HudOverlayWindow();
 
@@ -214,7 +222,9 @@ public partial class MainWindow : Window
             Notify("Hotkeys couldn't start", "Windows refused the keyboard/mouse hook. Restart MacroMaster.", "octagon-x", "#F2555A", 8000);
         }
 
-        _trayManager = new TrayManager(_engine, ShowAndRestore, SaveState);
+        _trayManager = new TrayManager(_engine, ShowAndRestore, QuitFromTray, SaveState);
+        // Lock screen, unlock, another user: the hooks saw none of the keys let go of meanwhile
+        Microsoft.Win32.SystemEvents.SessionSwitch += (_, _) => _engine.ForgetHeldKeys();
 
         _isInitialized = true;
         RefreshProfiles();
@@ -235,16 +245,26 @@ public partial class MainWindow : Window
             windowShown: () => IsVisible && WindowState != WindowState.Minimized,
             shutdown: QuitForUpdate);
 
-        if (load.BrokenFileBackup != null)
+        if (load.Problem != MacroJsonSerializer.ProfileProblem.None)
         {
+            Core.AppLog.Error($"profiles.json: {load.Problem}, {(load.Profiles != null ? "loaded the backup" : "started with an empty list")}");
+            string instead = load.Profiles != null ? "MacroMaster restored the last good copy instead." : "MacroMaster started with an empty list instead.";
+            var (title, text) = load.Problem switch
+            {
+                MacroJsonSerializer.ProfileProblem.Missing =>
+                    ("Your profiles file was missing", $"{instead} Your latest change may not be in it."),
+                MacroJsonSerializer.ProfileProblem.Locked =>
+                    ("Your profiles file is in use", $"Another program kept it open. {instead} Restart MacroMaster to load your latest macros. " +
+                     "If you change something before that, the file is kept next to it as “profiles.not-loaded-…json”."),
+                _ => ("Your profiles file couldn't be read", $"{instead} The unreadable file was kept as:\n{load.BrokenFileBackup}")
+            };
             if (!IsVisible) ShowAndRestore(); // a dialog needs a window that has been shown
-            ConfirmDialog.Show(this, "Your profiles file couldn't be read",
-                (load.Profiles != null
-                    ? "MacroMaster restored the last good copy instead."
-                    : "MacroMaster started with the default profiles instead.") +
-                $" The unreadable file was kept as:\n{load.BrokenFileBackup}", "OK", cancelText: null);
+            ConfirmDialog.Show(this, title, text, "OK", cancelText: null);
         }
     }
+
+    /// <summary>profiles.json couldn't be opened at start-up: keep a copy of it before the first save replaces it.</summary>
+    private bool _keepUnreadFile;
 
     /// <summary>One-time upgrades of saved data from older versions.</summary>
     private static void MigrateData(AppSettings settings, List<MacroProfile> profiles)
@@ -427,11 +447,15 @@ public partial class MainWindow : Window
         TxtProfileSubtitle.Text = profile == null ? "Nothing here yet"
             : total == 0 ? "No macros in this profile"
             : $"{total} macro{(total == 1 ? "" : "s")} · {enabled} enabled" + (profileOn ? "" : " · profile off");
+        // Easy to forget and nothing works without it: say which app this profile is limited to
+        if (profile is { AppsText.Length: > 0 }) TxtProfileSubtitle.Text += $" · only in {profile.AppsText}";
+        BtnEditProfile.Visibility = profile != null ? Visibility.Visible : Visibility.Collapsed;
         ProfileOffBanner.Visibility = profile != null && !profileOn ? Visibility.Visible : Visibility.Collapsed;
 
         // Status bar covers every profile, since several can be live at once
         var onProfiles = _engine.Profiles.Where(p => p.IsOn).ToList();
-        int live = onProfiles.Sum(p => p.Macros.Count(m => m.IsEnabled && m.HasHotkey)); // without a hotkey it can't run
+        bool engineOn = _engine.Settings.MasterEngineEnabled;
+        int live = !engineOn ? 0 : onProfiles.Sum(p => p.Macros.Count(m => m.IsEnabled && HotkeyCheck.WhyNever(m, p, _engine.Settings) == null));
         int running = _engine.Profiles.Sum(p => p.Macros.Count(m => m.IsRunning));
         string profilesText = onProfiles.Count switch
         {
@@ -439,7 +463,11 @@ public partial class MainWindow : Window
             1 => $"{onProfiles[0].Name} on",
             _ => $"{onProfiles.Count} profiles on"
         };
-        StatusCounts.Text = $"{profilesText} · {live} macro{(live == 1 ? "" : "s")} live" + (running > 0 ? $" · {running} running" : "");
+        StatusCounts.Text = $"{profilesText} · {(live == 0 ? "no" : live)} macro{(live == 1 ? "" : "s")} live" + (running > 0 ? $" · {running} running" : "");
+
+        // One macro's hotkey, a setting or a profile's switch can cause or solve a problem of another macro
+        var problems = HotkeyCheck.Problems(_engine.Profiles, _engine.Settings);
+        foreach (var m in _engine.Profiles.SelectMany(p => p.Macros)) m.Problem = problems.GetValueOrDefault(m, string.Empty);
 
         UpdateEmptyState();
     }
@@ -542,9 +570,10 @@ public partial class MainWindow : Window
     private static MacroProfile? ProfileFromMenu(object sender) =>
         (sender as FrameworkElement)?.DataContext as MacroProfile;
 
-    private void RenameProfile_Click(object sender, RoutedEventArgs e)
+    /// <summary>From a profile's menu, or the pencil beside the title (then it's the profile on screen).</summary>
+    private void EditProfile_Click(object sender, RoutedEventArgs e)
     {
-        if (ProfileFromMenu(sender) is not { } profile) return;
+        if ((ProfileFromMenu(sender) ?? _engine.SelectedProfile) is not { } profile) return;
         var dlg = new NewProfileDialog(profile) { Owner = this };
         if (dlg.ShowDialog() == true)
         {
@@ -624,7 +653,7 @@ public partial class MainWindow : Window
         string q = TxtSearch.Text.Trim();
         if (q.Length == 0) return true;
 
-        return Contains(m.Name, q) || Contains(m.Description, q) || Contains(m.Category, q) ||
+        return Contains(m.Name, q) || Contains(m.Description, q) || Contains(m.OwnCategory, q) ||
                Contains(m.ProcessFilter, q) || Contains(m.Trigger.DisplayString, q);
 
         static bool Contains(string? hay, string needle) =>
@@ -725,7 +754,7 @@ public partial class MainWindow : Window
         var profile = _engine.SelectedProfile ?? (existing == null ? NewFirstProfile() : null);
         if (profile == null) return;
 
-        var editor = new MacroEditorView(existing, AllMacros(), profile);
+        var editor = new MacroEditorView(existing, AllMacros(), profile, _engine.Settings);
         editor.Finished += saved =>
         {
             ClosePage();
@@ -1046,23 +1075,29 @@ public partial class MainWindow : Window
     {
         var scripts = files.Where(f => f.EndsWith(".ahk", StringComparison.OrdinalIgnoreCase)).ToList();
         if (scripts.Count == 0) return 0;
-        var into = EnsureProfile();
-        int count = 0;
+        var macros = new List<MacroDefinition>();
+        string? firstError = null;
         foreach (var file in scripts)
         {
-            foreach (var m in AhkScriptParser.ParseAhkFile(file))
+            try { macros.AddRange(AhkScriptParser.ParseAhkFile(file)); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                into.Macros.Add(m);
-                count++;
+                firstError ??= $"{Path.GetFileName(file)}: {ex.Message}";
             }
         }
 
+        int count = macros.Count;
         if (count > 0)
         {
+            var into = EnsureProfile();
+            foreach (var m in macros) into.Macros.Add(m);
             SaveState();
             RefreshMacrosList();
-            Notify($"Imported {count} macro{(count == 1 ? "" : "s")}", "Converted from AutoHotkey", "logo", durationMs: 2500);
+            int off = macros.Count(m => !m.IsEnabled);
+            Notify($"Imported {count} macro{(count == 1 ? "" : "s")}",
+                   off == 0 ? "Converted from AutoHotkey" : $"{off} switched off: a click as hotkey takes over every click", "logo", durationMs: off == 0 ? 2500 : 5000);
         }
+        if (firstError != null) ConfirmDialog.Show(this, "A script couldn't be imported", firstError, "OK", cancelText: null);
         return count;
     }
 
@@ -1249,7 +1284,7 @@ public partial class MainWindow : Window
     {
         if (IsEditorOpen) return;
 
-        var page = new SettingsView(_engine.Settings);
+        var page = new SettingsView(_engine.Settings, _adminStartMissing);
         page.RestartAsAdminRequested += RestartAsAdministrator;
         page.ModeIndicatorPreviewRequested += PreviewModeIndicator;
         page.NotificationPreviewRequested += (position, spot) =>
@@ -1262,27 +1297,31 @@ public partial class MainWindow : Window
             if (!saved) return;
             SaveState();
             SyncUiStates();
-            if (_engine.Settings.StartWithWindows != wasAutostart || _engine.Settings.StartAsAdmin != wasAdmin)
+            bool stillMissing = _adminStartMissing && _engine.Settings.StartWithWindows && _engine.Settings.StartAsAdmin;
+            if (_engine.Settings.StartWithWindows != wasAutostart || _engine.Settings.StartAsAdmin != wasAdmin || stillMissing)
                 SyncAutostart(mayAskForPermission: true);
             UiScale.Preference = _engine.Settings.UiScalePercent;
             UpdateUiScale(force: true);
             _engine.RefreshModeIndicator();
             ApplyModeIndicator(_engine.ModeIndicatorText); // picks up a new position
-            Notify("Settings saved", "Changes are live", "logo");
+            // A key MacroMaster uses itself never reaches a macro: say so if this change took one away
+            var dead = _engine.Profiles.SelectMany(p => p.Macros)
+                              .FirstOrDefault(m => m.IsEnabled && MacroEngine.ReservedFor(m.Trigger.PrimaryKey, _engine.Settings) != null);
+            if (dead == null) Notify("Settings saved", "Changes are live", "logo");
+            else Notify($"“{dead.Name}” can't run any more", $"Its hotkey is now {MacroEngine.ReservedFor(dead.Trigger.PrimaryKey, _engine.Settings)}", "shield-alert", "#F5B83D", 6000);
         };
         ShowPage(page);
     }
 
     private void RestartAsAdmin_Click(object sender, RoutedEventArgs e) => RestartAsAdministrator();
 
-    /// <summary>
-    /// Starts a second copy with administrator rights (Windows asks for permission) and closes this
-    /// one, so hotkeys also work in games and tools that run as administrator themselves.
-    /// </summary>
-    /// <summary>The updater installs a new version: save, let go of everything and quit (it restarts us).</summary>
-    private void QuitForUpdate()
+    private bool _quitting;
+
+    /// <summary>Lets go of everything and ends MacroMaster. Every way of quitting ends here.</summary>
+    private void Quit()
     {
-        SaveState();
+        _quitting = true; // Shutdown closes this window too: MainWindow_Closing must not ask or hide again
+        if (_saveFailureShown) SaveState(); // an earlier save failed: last chance for those changes
         _trayManager?.Dispose();
         _hudOverlay?.Close();
         _modeIndicator?.Close();
@@ -1290,18 +1329,43 @@ public partial class MainWindow : Window
         System.Windows.Application.Current.Shutdown();
     }
 
+    /// <summary>False if a half-edited macro (or changed settings) is open and the user wants to go on editing.</summary>
+    /// <param name="bringUp">Show the window first if it is hidden (not possible while it is closing).</param>
+    private bool MayLoseEdits(string title, string confirm, bool bringUp = true)
+    {
+        string? unsaved = EditorHost.Children.Cast<UIElement>().FirstOrDefault() switch
+        {
+            MacroEditorView { HasUnsavedChanges: true } => "The macro you're editing has unsaved changes.",
+            SettingsView { HasUnsavedChanges: true } => "You've changed settings without saving them.",
+            _ => null
+        };
+        if (unsaved == null) return true;
+        if (bringUp && (!IsVisible || WindowState == WindowState.Minimized)) ShowAndRestore(); // the question needs its window
+        return ConfirmDialog.Show(this, title, unsaved, confirm, "Keep editing", danger: true);
+    }
+
+    private void QuitFromTray()
+    {
+        if (!_quitting && MayLoseEdits("Quit without saving?", "Quit")) Quit();
+    }
+
+    /// <summary>The updater installs a new version: save, let go of everything and quit (it restarts us).</summary>
+    private void QuitForUpdate()
+    {
+        SaveUnlessUnread();
+        Quit();
+    }
+
+    /// <summary>
+    /// Starts a second copy with administrator rights (Windows asks for permission) and closes this
+    /// one, so hotkeys also work in games and tools that run as administrator themselves.
+    /// </summary>
     private void RestartAsAdministrator()
     {
         if (Environment.ProcessPath is not { } exe) return;
+        if (!MayLoseEdits("Restart without saving?", "Restart")) return;
 
-        var editor = EditorHost.Children.OfType<MacroEditorView>().FirstOrDefault();
-        if (editor?.HasUnsavedChanges == true &&
-            !ConfirmDialog.Show(this, "Restart without saving?", "The macro you're editing has unsaved changes.", "Restart", "Keep editing", danger: true))
-        {
-            return;
-        }
-
-        SaveState();
+        SaveUnlessUnread();
         try
         {
             // --replaces: the new copy waits until this one has closed (only one copy may run, see App)
@@ -1312,11 +1376,7 @@ public partial class MainWindow : Window
             return; // "No" in the Windows permission prompt: carry on as before
         }
 
-        _trayManager?.Dispose();
-        _hudOverlay?.Close();
-        _modeIndicator?.Close();
-        _engine.Dispose();
-        System.Windows.Application.Current.Shutdown();
+        Quit();
     }
 
     /// <summary>Shows a full page (macro editor, settings) in place of the sidebar + macro list.</summary>
@@ -1346,6 +1406,11 @@ public partial class MainWindow : Window
         if (!_isInitialized || string.IsNullOrEmpty(_profilesFilePath)) return;
         try
         {
+            if (_keepUnreadFile)
+            {
+                MacroJsonSerializer.KeepCopy(_profilesFilePath);
+                _keepUnreadFile = false;
+            }
             MacroJsonSerializer.SaveProfiles(_engine.Profiles.ToList(), _profilesFilePath);
             MacroJsonSerializer.SaveSettings(_engine.Settings, _settingsFilePath);
             _saveFailureShown = false;
@@ -1365,6 +1430,18 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
+    /// For saves the user didn't ask for. While the newest profiles.json is still waiting to be read
+    /// (it was locked at start-up), only a real change may replace it: the next start loads it.
+    /// </summary>
+    private void SaveUnlessUnread()
+    {
+        if (!_keepUnreadFile) SaveState();
+    }
+
+    /// <summary>"As administrator" is on, but Windows starts MacroMaster without those rights (see SyncAutostart).</summary>
+    private bool _adminStartMissing;
+
+    /// <summary>
     /// Makes the sign-in start match the settings, in the background (schtasks.exe is slow-ish).
     /// With <paramref name="mayAskForPermission"/> Windows may ask once to set up the administrator start.
     /// </summary>
@@ -1379,9 +1456,22 @@ public partial class MainWindow : Window
         Task.Run(() =>
         {
             var outcome = AutoStartManager.Sync(enable, asAdmin, mayAskForPermission);
-            if (!mayAskForPermission) return;
             Dispatcher.BeginInvoke(() =>
             {
+                _adminStartMissing = outcome == AutoStartManager.Outcome.StartsWithoutAdmin;
+                bool tellOnce = _adminStartMissing && !s.AdminStartMissingShown;
+                if (s.AdminStartMissingShown != _adminStartMissing && outcome != AutoStartManager.Outcome.Failed)
+                {
+                    s.AdminStartMissingShown = _adminStartMissing;
+                    SaveUnlessUnread();
+                }
+                if (!mayAskForPermission)
+                {
+                    // At sign-in: "As administrator" is on but Windows never set it up. This used to go unnoticed.
+                    if (tellOnce) Notify("MacroMaster started without administrator rights", "Open Settings and press Save to let Windows ask for permission", "shield-alert", "#F5B83D", 8000);
+                    return;
+                }
+
                 if (outcome == AutoStartManager.Outcome.StartsWithoutAdmin)
                     Notify("Starts without administrator rights", "Windows didn't give permission, so MacroMaster starts normally with Windows.", "shield-alert", "#F5B83D", 6000);
                 else if (outcome == AutoStartManager.Outcome.Failed)
@@ -1417,6 +1507,7 @@ public partial class MainWindow : Window
 
     private void MainWindow_Closing(object? sender, CancelEventArgs e)
     {
+        if (_quitting) return;
         if (_engine.Settings.CloseToTray)
         {
             e.Cancel = true;
@@ -1425,19 +1516,12 @@ public partial class MainWindow : Window
         else
         {
             // Really quitting: don't lose a half-edited macro without asking
-            var editor = EditorHost.Children.OfType<MacroEditorView>().FirstOrDefault();
-            if (editor?.HasUnsavedChanges == true &&
-                !ConfirmDialog.Show(this, "Quit without saving?", "The macro you're editing has unsaved changes.", "Quit", "Keep editing", danger: true))
+            if (!MayLoseEdits("Quit without saving?", "Quit", bringUp: false))
             {
                 e.Cancel = true;
                 return;
             }
-
-            _trayManager?.Dispose();
-            _hudOverlay?.Close();
-        _modeIndicator?.Close();
-            _engine.Dispose();
-            System.Windows.Application.Current.Shutdown();
+            Quit();
         }
     }
 

@@ -33,7 +33,7 @@ public class MacroEngine : IDisposable
     internal MacroEngine(InputSimulator simulator)
     {
         _simulator = simulator;
-        IsKeyDown = _keyboardHook.IsKeyDown;
+        IsKeyDown = vk => KeyHelper.VkToMouseButton(vk) is { } button ? _mouseHook.IsButtonDown(button) : _keyboardHook.IsKeyDown(vk);
     }
 
     /// <summary>
@@ -46,7 +46,18 @@ public class MacroEngine : IDisposable
     {
         public CancellationTokenSource Cts { get; } = cts;
         public MacroDefinition Macro { get; } = macro;
+
+        // What this run's "hold down" steps pressed and it hasn't let go of itself, see LetGoOf
+        public ConcurrentDictionary<int, byte> HeldKeys { get; } = new();
+        public ConcurrentDictionary<MouseButtonType, byte> HeldButtons { get; } = new();
     }
+
+    /// <summary>
+    /// Is anything playing: a loop, a while-held run, or a once / repeat run? (<see
+    /// cref="MacroDefinition.IsRunning"/> is only set for the first two; an update that looked at it
+    /// restarted MacroMaster in the middle of a long repeat.)
+    /// </summary>
+    public bool IsAnyMacroRunning => !_runningTasks.IsEmpty;
     private const string RunKeySeparator = "#run#";
     // Run-once / repeat macros currently executing, so a second press can't start an overlapping copy
     private readonly ConcurrentDictionary<string, byte> _singleRuns = new();
@@ -131,6 +142,8 @@ public class MacroEngine : IDisposable
     /// </summary>
     internal void WatchdogTick()
     {
+        _simulator.RetryRefusedReleases(IsKeyDown);
+
         uint pid = ProcessWatcher.GetForegroundProcessId();
         if (pid == 0) return; // no foreground window for a moment (mid alt-tab): decide on the next tick
 
@@ -227,7 +240,6 @@ public class MacroEngine : IDisposable
             else
             {
                 StopTask(key);                // a once / repeat run that is still playing
-                _simulator.ReleaseAllInputs();
             }
         }
     }
@@ -268,7 +280,6 @@ public class MacroEngine : IDisposable
         {
             // Stop anything this profile still has running, so turning it off really silences it
             foreach (var m in profile.Macros) CancelRunsOf(m);
-            _simulator.ReleaseAllInputs();
         }
 
         int ready = profile.Macros.Count(m => m.IsEnabled && m.HasHotkey);
@@ -281,6 +292,30 @@ public class MacroEngine : IDisposable
     }
 
     #region Hook Handling
+
+    /// <summary>
+    /// The PC was locked, unlocked or switched to another user: keys let go of meanwhile were never
+    /// reported, so start over with nothing held. "While held" macros end too, for the same reason.
+    /// </summary>
+    public void ForgetHeldKeys()
+    {
+        _keyboardHook.ForgetHeldKeys();
+        _mouseHook.ForgetHeldButtons();
+        foreach (var run in _holdRuns) StopLoop(run.Value.Macro, announce: false);
+    }
+
+    /// <summary>
+    /// What MacroMaster itself uses this key for ("the engine on / off key"), or null. These keys are
+    /// handled before any macro, so a macro on one never runs.
+    /// </summary>
+    public static string? ReservedFor(string key, AppSettings settings)
+    {
+        int vk = KeyHelper.NormalizeToVk(key);
+        if (vk == 0) return null;
+        if (vk == KeyHelper.NormalizeToVk(settings.EngineToggleKey)) return "the engine on / off key";
+        if (vk == KeyHelper.NormalizeToVk(settings.QuickOpenKey)) return "the quick-open key";
+        return null;
+    }
 
     /// <summary>Profiles whose hotkeys are live right now (switched on, and their app is in front if they have one).</summary>
     private IEnumerable<ProfileSnapshot> LiveProfiles()
@@ -366,10 +401,34 @@ public class MacroEngine : IDisposable
             }
         }
 
-        return false;
+        return StopLoopDespiteModifiers(vkCode);
     }
 
     internal bool HandleKeyUp(int vkCode, bool isExtended) => StopHeldMacros(vkCode);
+
+    /// <summary>
+    /// A running loop also stops on its hotkey while more modifiers are held than it asks for. Starting
+    /// wants an exact match (Shift+L is another shortcut than L), but someone sprinting with Shift or
+    /// crouching with Ctrl couldn't stop the loop at all. Only asked when no hotkey matched exactly, so
+    /// a macro on Shift+F6 still gets its own key while a loop on F6 runs.
+    /// </summary>
+    private bool StopLoopDespiteModifiers(int vk)
+    {
+        foreach (var (key, run) in _runningTasks)
+        {
+            var m = run.Macro;
+            if (key != m.Id || m.Mode != ExecutionMode.Toggle) continue;
+            if (!KeyMatches(vk, KeyHelper.NormalizeToVk(m.Trigger.PrimaryKey))) continue;
+
+            var t = m.Trigger;
+            if ((t.RequireCtrl && !IsKeyDown(0x11)) || (t.RequireShift && !IsKeyDown(0x10)) ||
+                (t.RequireAlt && !IsKeyDown(0x12)) || (t.RequireWin && !IsKeyDown(0x5B)) || !ChordKeysDown(t)) continue;
+
+            StopLoop(m, announce: true);
+            return true;
+        }
+        return false;
+    }
 
     /// <summary>A hotkey fired: "while held" macros also need to know which key to wait for.</summary>
     private void Trigger(MacroDefinition macro, int vk)
@@ -426,13 +485,17 @@ public class MacroEngine : IDisposable
         if (!ModifierMatches(t, 0x12, t.RequireAlt)) return false;
         if (!ModifierMatches(t, 0x5B, t.RequireWin)) return false;
 
+        return ChordKeysDown(t) && ProcessWatcher.IsProcessActive(macro.ProcessFilter);
+    }
+
+    private bool ChordKeysDown(MacroTrigger t)
+    {
         foreach (var chord in t.ChordKeys)
         {
             int chordVk = KeyHelper.NormalizeToVk(chord);
             if (chordVk != 0 && !IsKeyDown(chordVk)) return false;
         }
-
-        return ProcessWatcher.IsProcessActive(macro.ProcessFilter);
+        return true;
     }
 
     /// <summary>
@@ -463,24 +526,16 @@ public class MacroEngine : IDisposable
         _ => 0
     };
 
-    private static int MouseButtonToVk(MouseButtonType button) => button switch
-    {
-        MouseButtonType.Left => 0x01,
-        MouseButtonType.Right => 0x02,
-        MouseButtonType.Middle => 0x04,
-        MouseButtonType.XButton1 => 0x05,
-        MouseButtonType.XButton2 => 0x06,
-        _ => 0
-    };
 
     internal bool HandleMouseEvent(MouseButtonType button, bool isDown)
     {
         // Compare by virtual key: the editor stores mouse triggers as "Mouse 4" / "Left Click", and
         // comparing to the enum name ("Left") also matched the Left *arrow* key and hijacked clicks
-        int buttonVk = MouseButtonToVk(button);
+        int buttonVk = KeyHelper.MouseButtonToVk(button);
 
         if (!isDown) return StopHeldMacros(buttonVk);
         if (!Settings.MasterEngineEnabled) return false;
+        _keyboardHook.ForgetMissedReleases(); // modifiers count for mouse hotkeys too; same thread as the keyboard hook
 
         foreach (var profile in LiveProfiles())
         {
@@ -495,7 +550,7 @@ public class MacroEngine : IDisposable
             }
         }
 
-        return false;
+        return StopLoopDespiteModifiers(buttonVk);
     }
 
     #endregion
@@ -522,7 +577,7 @@ public class MacroEngine : IDisposable
                 // Looping them re-sent the same press as fast as the CPU could, forever.
                 if (macro.Actions.Count > 0 && macro.Actions.All(a => a.Type is ActionType.KeyDown or ActionType.MouseDown))
                 {
-                    ExecuteActionSequence(macro.Actions, cts.Token);
+                    ExecuteActionSequence(macro.Actions, run);
                     cts.Token.WaitHandle.WaitOne();
                     return;
                 }
@@ -531,7 +586,7 @@ public class MacroEngine : IDisposable
                 while (!cts.Token.IsCancellationRequested)
                 {
                     long started = System.Diagnostics.Stopwatch.GetTimestamp();
-                    ExecuteActionSequence(macro.Actions, cts.Token);
+                    ExecuteActionSequence(macro.Actions, run);
                     if (macro.LoopDelayMs > 0)
                     {
                         InputSimulator.PreciseSleep(macro.LoopDelayMs, cts.Token);
@@ -546,10 +601,10 @@ public class MacroEngine : IDisposable
             }
             finally
             {
-                // Whoever stopped the loop let go of everything right away, but a step that was
+                // Whoever stopped the loop let go of its keys right away, but a step that was
                 // pressing a key at that very moment presses it afterwards: let go of it here, once
                 // the loop has really ended, so nothing it pressed can stay held down.
-                ReleaseWhatItHolds(macro.Actions);
+                LetGoOf(run);
 
                 // Only remove our own registration: after a quick off->on toggle a newer run is
                 // already registered under the same id, and removing it would leave that loop
@@ -591,6 +646,7 @@ public class MacroEngine : IDisposable
             finally
             {
                 _simulator.EndPreciseTiming();
+                InputSimulator.CloseThreadTimer(); // this thread ends here
             }
         }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
 
@@ -599,7 +655,6 @@ public class MacroEngine : IDisposable
         StopTask(macro.Id);
         _holdRuns.TryRemove(macro.Id, out _);
         macro.IsRunning = false;
-        _simulator.ReleaseAllInputs();
         if (announce) TriggerHud(macro.Name, "Stopped", "square", Muted);
         RefreshModeIndicator();
         OnStateRefreshed?.Invoke();
@@ -633,7 +688,8 @@ public class MacroEngine : IDisposable
             // Registered under a unique key so switching the engine off can cancel long repeat runs too
             string runKey = $"{macro.Id}{RunKeySeparator}{Guid.NewGuid():N}";
             var cts = new CancellationTokenSource();
-            _runningTasks[runKey] = new Run(cts, macro);
+            var run = new Run(cts, macro);
+            _runningTasks[runKey] = run;
 
             StartRun(macro, () =>
             {
@@ -643,7 +699,7 @@ public class MacroEngine : IDisposable
                     int times = macro.Mode == ExecutionMode.RepeatCount ? Math.Max(1, macro.RepeatCount) : 1;
                     for (int i = 0; i < times && !cts.Token.IsCancellationRequested; i++)
                     {
-                        ExecuteActionSequence(macro.Actions, cts.Token);
+                        ExecuteActionSequence(macro.Actions, run);
                         if (i < times - 1 && macro.LoopDelayMs > 0)
                         {
                             InputSimulator.PreciseSleep(macro.LoopDelayMs, cts.Token);
@@ -654,7 +710,7 @@ public class MacroEngine : IDisposable
                 {
                     // A run that ends must not leave anything pressed: "Key down S" + "Mouse down Right"
                     // as a Once macro used to keep both held forever, with nothing left to stop.
-                    ReleaseWhatItHolds(macro.Actions);
+                    LetGoOf(run);
                     _runningTasks.TryRemove(runKey, out _);
                     _singleRuns.TryRemove(macro.Id, out _);
                 }
@@ -663,22 +719,28 @@ public class MacroEngine : IDisposable
     }
 
     /// <summary>
-    /// Lets go of the keys and buttons these steps press down and that are still held, once a run has
-    /// ended (finished, stopped or cancelled). Only those: a key the run never got to press gets no
-    /// "up" (the player may be holding it), and keys only another macro holds (e.g. a "hold left
-    /// click" loop) are left alone.
+    /// Lets go of the keys and buttons this run pressed and still holds, when it is stopped and again
+    /// once it has ended. Only those: a key the run never got to press gets no "up" (the player may be
+    /// holding it), and what another running macro holds stays held. Stopping any macro used to
+    /// release everything, so a "hold left click" loop went on without its button, still shown as running.
     /// </summary>
-    private void ReleaseWhatItHolds(IEnumerable<MacroAction> actions)
+    private void LetGoOf(Run run)
     {
-        foreach (var step in actions)
+        // Off this run's own list first: if two runs holding the same key end at the same moment,
+        // neither may leave it to the other
+        foreach (int vk in run.HeldKeys.Keys)
         {
-            if (step.Type == ActionType.KeyDown) _simulator.ReleaseIfHeld(step.Key);
-            else if (step.Type == ActionType.MouseDown) _simulator.ReleaseIfHeld(step.MouseButton);
+            if (run.HeldKeys.TryRemove(vk, out _) && !_runningTasks.Values.Any(r => r.HeldKeys.ContainsKey(vk))) _simulator.ReleaseIfHeld(vk);
+        }
+        foreach (var button in run.HeldButtons.Keys)
+        {
+            if (run.HeldButtons.TryRemove(button, out _) && !_runningTasks.Values.Any(r => r.HeldButtons.ContainsKey(button))) _simulator.ReleaseIfHeld(button);
         }
     }
 
-    private void ExecuteActionSequence(ObservableCollection<MacroAction> actions, CancellationToken token)
+    private void ExecuteActionSequence(ObservableCollection<MacroAction> actions, Run run)
     {
+        var token = run.Cts.Token;
         // Open "repeat" blocks: where each one starts and how many passes it still has to do
         var repeats = new Stack<(int Start, int Left)>();
 
@@ -713,18 +775,22 @@ public class MacroEngine : IDisposable
                     break;
                 case ActionType.KeyDown:
                     _simulator.KeyDown(action.Key);
+                    run.HeldKeys[KeyHelper.NormalizeToVk(action.Key)] = 0; // once it's really down, see LetGoOf
                     break;
                 case ActionType.KeyUp:
                     _simulator.KeyUp(action.Key);
+                    run.HeldKeys.TryRemove(KeyHelper.NormalizeToVk(action.Key), out _);
                     break;
                 case ActionType.KeyTap:
                     _simulator.KeyTap(action.Key, Math.Max(1, action.DelayMs), token);
                     break;
                 case ActionType.MouseDown:
                     _simulator.MouseDown(action.MouseButton);
+                    run.HeldButtons[action.MouseButton] = 0;
                     break;
                 case ActionType.MouseUp:
                     _simulator.MouseUp(action.MouseButton);
+                    run.HeldButtons.TryRemove(action.MouseButton, out _);
                     break;
                 case ActionType.MouseClick:
                     _simulator.MouseClick(action.MouseButton, Math.Max(1, action.DelayMs), token);
@@ -810,14 +876,13 @@ public class MacroEngine : IDisposable
     {
         if (!CancelRunsOf(macro)) return false;
 
-        _simulator.ReleaseAllInputs();
         TriggerHud(macro.Name, "Stopped", "square", Muted);
         RefreshModeIndicator();
         OnStateRefreshed?.Invoke();
         return true;
     }
 
-    /// <summary>Cancels every run of this macro (found by id). True if there was one.</summary>
+    /// <summary>Cancels every run of this macro (found by id) and lets go of what they hold. True if there was one.</summary>
     private bool CancelRunsOf(MacroDefinition macro)
     {
         string runPrefix = macro.Id + RunKeySeparator;
@@ -839,6 +904,7 @@ public class MacroEngine : IDisposable
         if (_runningTasks.TryRemove(key, out var run))
         {
             run.Cts.Cancel();
+            LetGoOf(run);
         }
     }
 
@@ -858,6 +924,7 @@ public class MacroEngine : IDisposable
         _watchdog = null;
         StopAllRunningMacros();
         _simulator.ReleaseAllInputs(); // quitting must not leave a key or button held down
+        _simulator.RetryRefusedReleases(IsKeyDown);
         _hookThread?.Dispose();  // ends the message loop, which uninstalls both hooks on their thread
         _hookThread = null;
         _keyboardHook.Dispose();

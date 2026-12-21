@@ -12,6 +12,10 @@ public class InputSimulator : IDisposable
     private readonly ConcurrentDictionary<ushort, byte> _heldKeys = new();
     private readonly ConcurrentDictionary<MouseButtonType, byte> _heldMouseButtons = new();
 
+    // Releases Windows refused (lock screen, UAC prompt), see RetryRefusedReleases
+    private readonly ConcurrentDictionary<ushort, byte> _owedKeyUps = new();
+    private readonly ConcurrentDictionary<MouseButtonType, byte> _owedButtonUps = new();
+
     /// <summary>
     /// A macro run starts: ask Windows for the 1 ms timer (short waits such as the 1 ms yield of a
     /// loop depend on it). It used to be held from start-up on, also while MacroMaster only sat in the
@@ -38,14 +42,15 @@ public class InputSimulator : IDisposable
         // sees it and lets go, or the macro's run lets go of it when it ends. Noted first, it could be
         // "released" before it was even pressed, and stay held for good.
         _heldKeys[(ushort)vk] = 0;
+        _owedKeyUps.TryRemove((ushort)vk, out _); // whoever pressed it now also lets go of it
     }
 
     public void KeyUp(string key)
     {
         int vk = KeyHelper.NormalizeToVk(key);
         if (vk == 0) return;
-        SendKeyboardInput((ushort)vk, true);
-        _heldKeys.TryRemove((ushort)vk, out _);
+        bool sent = SendKeyboardInput((ushort)vk, true);
+        if (_heldKeys.TryRemove((ushort)vk, out _) && !sent) _owedKeyUps[(ushort)vk] = 0;
     }
 
     public void KeyTap(string key, int holdDurationMs = 25, CancellationToken token = default)
@@ -76,15 +81,16 @@ public class InputSimulator : IDisposable
 
         Require(SendMouseEvent(flag, 0, 0, data));
         _heldMouseButtons[button] = 0; // after sending, see KeyDown
+        _owedButtonUps.TryRemove(button, out _);
     }
 
     public void MouseUp(MouseButtonType button)
     {
-        SendMouseUp(button);
-        _heldMouseButtons.TryRemove(button, out _);
+        bool sent = SendMouseUp(button);
+        if (_heldMouseButtons.TryRemove(button, out _) && !sent) _owedButtonUps[button] = 0;
     }
 
-    private void SendMouseUp(MouseButtonType button)
+    private bool SendMouseUp(MouseButtonType button)
     {
         uint flag = button switch
         {
@@ -103,18 +109,17 @@ public class InputSimulator : IDisposable
             _ => 0
         };
 
-        SendMouseEvent(flag, 0, 0, data);
+        return SendMouseEvent(flag, 0, 0, data);
     }
 
     /// <summary>
     /// Lets go of this key if a macro is holding it. Several threads may try at once (the engine
     /// switch and the run that pressed it); only the one that takes it off the list sends the "up".
     /// </summary>
-    public bool ReleaseIfHeld(string key)
+    public bool ReleaseIfHeld(int vk)
     {
-        int vk = KeyHelper.NormalizeToVk(key);
         if (vk == 0 || !_heldKeys.TryRemove((ushort)vk, out _)) return false;
-        SendKeyboardInput((ushort)vk, true);
+        if (!SendKeyboardInput((ushort)vk, true)) _owedKeyUps[(ushort)vk] = 0;
         return true;
     }
 
@@ -122,8 +127,30 @@ public class InputSimulator : IDisposable
     public bool ReleaseIfHeld(MouseButtonType button)
     {
         if (!_heldMouseButtons.TryRemove(button, out _)) return false;
-        SendMouseUp(button);
+        if (!SendMouseUp(button)) _owedButtonUps[button] = 0;
         return true;
+    }
+
+    /// <summary>
+    /// Sends the "up" events Windows refused earlier. A macro stopped while the PC is locked or shows a
+    /// permission prompt couldn't let go of its key, which then stayed held down for good. The engine
+    /// calls this a few times a second; it costs nothing while there is nothing to make up for.
+    /// </summary>
+    /// <param name="heldByUser">Is this key physically down? Then the user's own release ends it.</param>
+    public void RetryRefusedReleases(Func<int, bool>? heldByUser = null)
+    {
+        foreach (var vk in _owedKeyUps.Keys)
+        {
+            if (!_owedKeyUps.TryRemove(vk, out _)) continue;
+            if (_heldKeys.ContainsKey(vk) || heldByUser?.Invoke(vk) == true) continue;
+            if (!SendKeyboardInput(vk, true)) _owedKeyUps[vk] = 0; // still refused: next time
+        }
+        foreach (var button in _owedButtonUps.Keys)
+        {
+            if (!_owedButtonUps.TryRemove(button, out _)) continue;
+            if (_heldMouseButtons.ContainsKey(button) || heldByUser?.Invoke(KeyHelper.MouseButtonToVk(button)) == true) continue;
+            if (!SendMouseUp(button)) _owedButtonUps[button] = 0;
+        }
     }
 
     public void MouseClick(MouseButtonType button, int holdDurationMs = 20, CancellationToken token = default)
@@ -220,6 +247,9 @@ public class InputSimulator : IDisposable
     /// Line breaks are sent as Enter. A few ms between characters, because games and chat boxes
     /// drop letters that arrive faster.
     /// </summary>
+    /// <summary>Pause after each letter of a "Type" step.</summary>
+    public const int MsPerLetter = 6;
+
     public void TypeText(string text, CancellationToken token = default)
     {
         if (string.IsNullOrEmpty(text)) return;
@@ -238,7 +268,7 @@ public class InputSimulator : IDisposable
                 Require(SendUnicodeInput(c, false));
                 SendUnicodeInput(c, true);
             }
-            PreciseSleep(6, token);
+            PreciseSleep(MsPerLetter, token);
         }
     }
 
@@ -273,7 +303,7 @@ public class InputSimulator : IDisposable
 
         foreach (var vk in _heldKeys.Keys)
         {
-            if (_heldKeys.TryRemove(vk, out _)) SendKeyboardInput(vk, true);
+            ReleaseIfHeld(vk);
         }
     }
 
@@ -356,9 +386,21 @@ public class InputSimulator : IDisposable
     [DllImport("kernel32.dll")]
     private static extern uint WaitForMultipleObjects(uint nCount, IntPtr[] lpHandles, bool bWaitAll, uint dwMilliseconds);
 
-    // One timer per thread (macro tasks run on thread-pool threads, which are reused)
+    // One timer per thread. Every macro run has a thread of its own, so it has to be closed when the
+    // run ends (CloseThreadTimer): Windows doesn't do it, and each run used to leave one open for good.
     [ThreadStatic] private static IntPtr t_timer;
     [ThreadStatic] private static bool t_timerUnavailable;
+
+    [DllImport("kernel32.dll")]
+    private static extern bool CloseHandle(IntPtr handle);
+
+    /// <summary>The current thread is done with <see cref="PreciseSleep(int, CancellationToken)"/>: close its timer.</summary>
+    public static void CloseThreadTimer()
+    {
+        if (t_timer == IntPtr.Zero) return;
+        CloseHandle(t_timer);
+        t_timer = IntPtr.Zero;
+    }
 
     /// <summary>
     /// Blocks for ~<paramref name="milliseconds"/> using a high-resolution waitable timer

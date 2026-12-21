@@ -15,7 +15,14 @@ public class LowLevelKeyboardHook : IDisposable
     private readonly HashSet<int> _pressedVkCodes = new();
     // Keys whose initial key-down a handler swallowed: their auto-repeats and key-up are swallowed too
     private readonly HashSet<int> _suppressedVkCodes = new();
+    // Held keys a program sent an "up" for (e.g. a macro tapping W while the user holds W): Windows
+    // counts them as up although the finger is still on them, see ForgetMissedReleases
+    private readonly HashSet<int> _releasedByProgram = new();
     private readonly object _lock = new();
+    private bool _failureLogged;
+
+    /// <summary>Does Windows itself count this key as down right now? Tests swap in their own answer.</summary>
+    internal Func<int, bool> IsDownForWindows = vk => (Win32Api.GetAsyncKeyState(vk) & 0x8000) != 0;
 
     public bool IsInstalled => _hookId != IntPtr.Zero;
 
@@ -72,10 +79,35 @@ public class LowLevelKeyboardHook : IDisposable
             _hookProc = null;
         }
 
+        ForgetHeldKeys();
+    }
+
+    /// <summary>Starts over with no key held, e.g. after the lock screen, which hides every release from the hook.</summary>
+    public void ForgetHeldKeys()
+    {
         lock (_lock)
         {
             _pressedVkCodes.Clear();
             _suppressedVkCodes.Clear();
+            _releasedByProgram.Clear();
+        }
+    }
+
+    /// <summary>
+    /// Takes keys off the "held" list whose release the hook never saw. Windows doesn't call it on the
+    /// lock screen, for a permission prompt or in an administrator window, so after Win+L the Win key
+    /// counted as held, and every hotkey without Win did nothing until Win was tapped again.
+    ///
+    /// Only call it on the hook thread, before a new event is handled: only then does Windows' own key
+    /// state include every earlier event. Left alone are keys Windows can't tell us about: those we
+    /// swallowed (it never saw them go down) and those a program let go of while the user holds them.
+    /// </summary>
+    public void ForgetMissedReleases()
+    {
+        lock (_lock)
+        {
+            if (_pressedVkCodes.Count == 0) return;
+            _pressedVkCodes.RemoveWhere(vk => !_suppressedVkCodes.Contains(vk) && !_releasedByProgram.Contains(vk) && !IsDownForWindows(vk));
         }
     }
 
@@ -108,51 +140,74 @@ public class LowLevelKeyboardHook : IDisposable
             bool isInjected = (kbd.flags & 0x10) != 0; // LLKHF_INJECTED
             int msg = wParam.ToInt32();
 
-            if (!isInjected && (msg == Win32Api.WM_KEYDOWN || msg == Win32Api.WM_SYSKEYDOWN))
+            bool isDown = msg is Win32Api.WM_KEYDOWN or Win32Api.WM_SYSKEYDOWN;
+            if ((isDown || msg is Win32Api.WM_KEYUP or Win32Api.WM_SYSKEYUP) && HandleEvent(vkCode, isDown, isInjected, isExtended))
             {
-                bool isRepeat;
-                lock (_lock)
-                {
-                    isRepeat = !_pressedVkCodes.Add(vkCode);
-                }
-
-                if (isRepeat)
-                {
-                    // Auto-repeat while the key is held: don't re-fire handlers (a held toggle hotkey
-                    // would flip on/off every repeat), but keep swallowing it if the first press was.
-                    lock (_lock)
-                    {
-                        if (_suppressedVkCodes.Contains(vkCode)) return (IntPtr)1;
-                    }
-                }
-                else if (OnKeyDown != null && OnKeyDown.Invoke(vkCode, isExtended))
-                {
-                    lock (_lock)
-                    {
-                        _suppressedVkCodes.Add(vkCode);
-                    }
-                    return (IntPtr)1; // Suppress original keystroke
-                }
-            }
-            else if (!isInjected && (msg == Win32Api.WM_KEYUP || msg == Win32Api.WM_SYSKEYUP))
-            {
-                bool wasSuppressed;
-                lock (_lock)
-                {
-                    _pressedVkCodes.Remove(vkCode);
-                    wasSuppressed = _suppressedVkCodes.Remove(vkCode);
-                }
-
-                bool handled = OnKeyUp?.Invoke(vkCode, isExtended) ?? false;
-                // The app never saw the key-down, so don't hand it an orphaned key-up either
-                if (handled || wasSuppressed)
-                {
-                    return (IntPtr)1;
-                }
+                return (IntPtr)1; // swallowed: no program sees it
             }
         }
 
         return Win32Api.CallNextHookEx(_hookId, nCode, wParam, lParam);
+    }
+
+    /// <summary>One key event. True = swallow it.</summary>
+    internal bool HandleEvent(int vkCode, bool isDown, bool isInjected, bool isExtended = false)
+    {
+        if (isInjected)
+        {
+            lock (_lock)
+            {
+                if (isDown) _releasedByProgram.Remove(vkCode);
+                else if (_pressedVkCodes.Contains(vkCode)) _releasedByProgram.Add(vkCode);
+            }
+            return false;
+        }
+
+        ForgetMissedReleases();
+
+        if (isDown)
+        {
+            lock (_lock)
+            {
+                // Auto-repeat while the key is held: don't re-fire handlers (a held toggle hotkey
+                // would flip on/off every repeat), but keep swallowing it if the first press was.
+                bool isRepeat = !_pressedVkCodes.Add(vkCode);
+                if (isRepeat)
+                {
+                    _releasedByProgram.Remove(vkCode); // this repeat makes Windows count it as down again
+                    return _suppressedVkCodes.Contains(vkCode);
+                }
+            }
+
+            if (!Call(OnKeyDown, vkCode, isExtended)) return false;
+            lock (_lock) _suppressedVkCodes.Add(vkCode);
+            return true;
+        }
+
+        bool wasSuppressed;
+        lock (_lock)
+        {
+            _pressedVkCodes.Remove(vkCode);
+            _releasedByProgram.Remove(vkCode);
+            wasSuppressed = _suppressedVkCodes.Remove(vkCode);
+        }
+        // The app never saw the key-down of a swallowed key, so don't hand it an orphaned key-up either
+        return Call(OnKeyUp, vkCode, isExtended) || wasSuppressed;
+    }
+
+    /// <summary>
+    /// Runs a handler. An error in one must not get out of the hook: that ended the whole app, on the
+    /// first key pressed. The key then simply reaches the app in front. Logged once, not per key press.
+    /// </summary>
+    private bool Call(KeyEventHandler? handler, int vkCode, bool isExtended)
+    {
+        try { return handler?.Invoke(vkCode, isExtended) ?? false; }
+        catch (Exception ex)
+        {
+            if (!_failureLogged) AppLog.Error($"handling key 0x{vkCode:X2} failed", ex);
+            _failureLogged = true;
+            return false;
+        }
     }
 
     public void Dispose()

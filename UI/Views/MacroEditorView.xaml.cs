@@ -3,9 +3,11 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
+using MacroMaster.Core.Engine;
 using MacroMaster.Core.Models;
 using MacroMaster.Core.Native;
 using MacroMaster.UI.Editor;
@@ -36,10 +38,10 @@ public partial class MacroEditorView : System.Windows.Controls.UserControl
     /// <summary>Profile the macro lives in (mode groups are per profile).</summary>
     private readonly MacroProfile? _profile;
 
-    // "Only while this app is in front" ("" = any app) and the mode-group switch key
-    private string _processFilter = string.Empty;
-    private string _armingKey = string.Empty;
-    private List<RunningApp> _apps = new();
+    /// <summary>For the keys MacroMaster uses itself (engine on / off, quick open): a macro on one never runs.</summary>
+    private readonly AppSettings _settings;
+
+    private string _armingKey = string.Empty; // the mode-group switch key
 
     // Switch-key capture
     private bool _capturingArmKey;
@@ -65,15 +67,16 @@ public partial class MacroEditorView : System.Windows.Controls.UserControl
     // Recording
     private bool _isRecording;
     private Stopwatch? _recordStopwatch;
+    private InputRecorder? _recorder;
     private LowLevelKeyboardHook? _recordKeyboardHook;
     private LowLevelMouseHook? _recordMouseHook;
-    private readonly Dictionary<MouseButtonType, long> _mouseDownTimestamps = new();
-    private readonly Dictionary<int, long> _keyDownTimestamps = new();
 
     public MacroEditorView(MacroDefinition? existingMacro = null,
                            IEnumerable<(MacroDefinition Macro, MacroProfile Profile)>? allMacros = null,
-                           MacroProfile? profile = null)
+                           MacroProfile? profile = null,
+                           AppSettings? settings = null)
     {
+        _settings = settings ?? new AppSettings();
         InitializeComponent();
 
         Macro = existingMacro != null ? CloneMacro(existingMacro) : new MacroDefinition { Name = string.Empty, Category = string.Empty };
@@ -117,12 +120,22 @@ public partial class MacroEditorView : System.Windows.Controls.UserControl
         {
             // Stop listening for keys when the user switches away mid-capture
             _hostWindow = Window.GetWindow(this);
-            if (_hostWindow != null) _hostWindow.Deactivated += HostWindow_Deactivated;
+            if (_hostWindow != null)
+            {
+                _hostWindow.Deactivated += HostWindow_Deactivated;
+                _hostWindow.KeyDown += HostWindow_KeyDown;
+                _hostWindow.PreviewKeyUp += HostWindow_PreviewKeyUp;
+            }
             if (existingMacro == null) TxtName.Focus();
         };
         Unloaded += (_, _) =>
         {
-            if (_hostWindow != null) _hostWindow.Deactivated -= HostWindow_Deactivated;
+            if (_hostWindow != null)
+            {
+                _hostWindow.Deactivated -= HostWindow_Deactivated;
+                _hostWindow.KeyDown -= HostWindow_KeyDown;
+                _hostWindow.PreviewKeyUp -= HostWindow_PreviewKeyUp;
+            }
             _hostWindow = null;
             StopEverything(); // never leave a keyboard / mouse hook behind
         };
@@ -135,14 +148,48 @@ public partial class MacroEditorView : System.Windows.Controls.UserControl
         StopArmKeyCapture();
     }
 
+    #region Esc and Ctrl+S
+
+    // When Esc last cancelled a capture. Windows repeats a held key, and Windows never saw the first press
+    // (the hook kept it), so the repeats look like new ones: they must not close the page as well.
+    private long _escSpentAt = -EscRepeatMs;
+    private const int EscRepeatMs = 1000; // the longest delay Windows can be set to before a key repeats
+
+    /// <summary>Esc = back, Ctrl+S = save. Bubbling, so an open list or menu gets its Esc first.</summary>
+    private void HostWindow_KeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+    {
+        // Listening for a key, or recording: every key belongs to the macro
+        if (_isRecording || _capturingHotkey || _capturingArmKey || _stepCapture != null || _pickStep != null || _dragStep != null) return;
+
+        if (e.Key == Key.Escape && Keyboard.Modifiers == ModifierKeys.None)
+        {
+            e.Handled = true;
+            bool spent = Environment.TickCount64 - _escSpentAt < EscRepeatMs;
+            if (spent) _escSpentAt = Environment.TickCount64;
+            else if (!e.IsRepeat) Leave();
+        }
+        else if (e.Key == Key.S && Keyboard.Modifiers == ModifierKeys.Control)
+        {
+            e.Handled = true;
+            if (!e.IsRepeat) Save();
+        }
+    }
+
+    private void HostWindow_PreviewKeyUp(object sender, System.Windows.Input.KeyEventArgs e)
+    {
+        if (e.Key == Key.Escape) _escSpentAt = -EscRepeatMs;
+    }
+
+    #endregion
+
     #region Load / save
 
     private void LoadMacroData()
     {
         TxtName.Text = Macro.Name;
         TxtDescription.Text = Macro.Description;
-        TxtCategory.Text = Macro.Category == "General" ? string.Empty : Macro.Category;
-        SetProcessFilter(Macro.ProcessFilter is "*" or "" ? string.Empty : Macro.ProcessFilter.Trim());
+        TxtCategory.Text = Macro.OwnCategory;
+        AppBox.App = Macro.ProcessFilter;
 
         _primaryKey = Macro.Trigger.PrimaryKey;
         _chordKeys = new List<string>(Macro.Trigger.ChordKeys);
@@ -168,12 +215,14 @@ public partial class MacroEditorView : System.Windows.Controls.UserControl
 
         // Open "More options" straight away if this macro actually uses any of them
         MoreToggle.IsChecked = Macro.RequiresArming || !string.IsNullOrWhiteSpace(Macro.Description) ||
-                               !string.IsNullOrWhiteSpace(_processFilter) || !string.IsNullOrWhiteSpace(TxtCategory.Text);
+                               AppBox.App.Length > 0 || !string.IsNullOrWhiteSpace(TxtCategory.Text);
 
         ShowHotkey();
     }
 
-    private void SaveBtn_Click(object sender, RoutedEventArgs e)
+    private void SaveBtn_Click(object sender, RoutedEventArgs e) => Save();
+
+    private void Save()
     {
         StopEverything();
         UpdateFooter(); // the button is disabled while something is missing or invalid; check the latest state
@@ -183,8 +232,8 @@ public partial class MacroEditorView : System.Windows.Controls.UserControl
                    : !string.IsNullOrEmpty(_primaryKey) ? $"{BuildTrigger().DisplayString} macro"
                    : "Untitled macro";
         Macro.Description = TxtDescription.Text.Trim();
-        Macro.Category = string.IsNullOrWhiteSpace(TxtCategory.Text) ? "General" : TxtCategory.Text.Trim();
-        Macro.ProcessFilter = string.IsNullOrWhiteSpace(_processFilter) ? "*" : _processFilter;
+        Macro.Category = string.IsNullOrWhiteSpace(TxtCategory.Text) ? MacroDefinition.DefaultCategory : TxtCategory.Text.Trim();
+        Macro.ProcessFilter = AppBox.App.Length == 0 ? "*" : AppBox.App;
 
         Macro.Trigger = BuildTrigger();
 
@@ -207,7 +256,9 @@ public partial class MacroEditorView : System.Windows.Controls.UserControl
         Finished?.Invoke(true);
     }
 
-    private void CancelBtn_Click(object sender, RoutedEventArgs e)
+    private void CancelBtn_Click(object sender, RoutedEventArgs e) => Leave();
+
+    private void Leave()
     {
         StopEverything();
         if (HasUnsavedChanges && Window.GetWindow(this) is { } owner &&
@@ -238,7 +289,7 @@ public partial class MacroEditorView : System.Windows.Controls.UserControl
     private string _loadedState = string.Empty;
 
     private string CurrentState() => string.Join("\u001F",
-        TxtName.Text, TxtDescription.Text, TxtCategory.Text, _processFilter,
+        TxtName.Text, TxtDescription.Text, TxtCategory.Text, AppBox.App,
         _primaryKey, string.Join(",", _chordKeys), _ctrl, _shift, _alt, _win,
         RadioOnce.IsChecked, RadioRepeat.IsChecked, RadioLoop.IsChecked, RadioHold.IsChecked, TxtRepeatCount.Text,
         ChkRequiresArming.IsChecked, _armingKey, TxtArmingName.Text, TxtArmingGroup.Text, ChkShowOnIndicator.IsChecked,
@@ -274,6 +325,7 @@ public partial class MacroEditorView : System.Windows.Controls.UserControl
         HotkeyPrompt.Text = _capturingHotkey ? "Press your hotkey now…  (Esc to cancel)" : "Click here, then press your hotkey";
         HotkeyPrompt.Foreground = Res(_capturingHotkey ? "AccentTextBrush" : "TextMutedBrush");
         HotkeyBox.BorderBrush = Res(_capturingHotkey ? "AccentBrush" : "BorderStrongBrush");
+        AutomationProperties.SetName(HotkeyBox, _capturingHotkey ? "Press your hotkey now" : empty ? "Hotkey: none" : $"Hotkey: {string.Join(" + ", caps)}");
         BtnClearHotkey.Visibility = !_capturingHotkey && !string.IsNullOrEmpty(_primaryKey) ? Visibility.Visible : Visibility.Collapsed;
 
         UpdateConflict();
@@ -322,6 +374,7 @@ public partial class MacroEditorView : System.Windows.Controls.UserControl
             if (!_capturingHotkey) return false;
             if (vk == 0x1B && _hkHeld.Count == 0)
             {
+                _escSpentAt = Environment.TickCount64;
                 Dispatcher.BeginInvoke(StopHotkeyCapture);
                 return true;
             }
@@ -414,7 +467,10 @@ public partial class MacroEditorView : System.Windows.Controls.UserControl
         ShowHotkey();
     }
 
-    /// <summary>Same hotkey as another enabled macro? (Mode-switching macros may share on purpose.)</summary>
+    /// <summary>
+    /// A key MacroMaster uses itself, or the same hotkey as another enabled macro? (Mode-switching
+    /// macros may share on purpose.)
+    /// </summary>
     private void UpdateConflict()
     {
         if (string.IsNullOrEmpty(_primaryKey) || _capturingHotkey)
@@ -423,13 +479,24 @@ public partial class MacroEditorView : System.Windows.Controls.UserControl
             return;
         }
 
-        string mine = Signature(BuildTrigger());
-        bool iArm = ChkRequiresArming.IsChecked == true;
-        var clash = _others.FirstOrDefault(o =>
-            o.Macro.IsEnabled && Signature(o.Macro.Trigger) == mine &&
-            !(iArm && o.Macro.RequiresArming && o.Macro.ModeGroupKey == CurrentGroupKey));
+        var trigger = BuildTrigger();
+        if (HotkeyCheck.ReservedKey(trigger, _settings) is { } reserved)
+        {
+            ConflictText.Text = $"{reserved.ToUpperInvariant()} is {MacroEngine.ReservedFor(reserved, _settings)}, which always goes first: this macro would never run. " +
+                                "Pick another hotkey, or change that key in Settings.";
+            ConflictBox.Visibility = Visibility.Visible;
+            return;
+        }
 
-        if (clash.Macro == null)
+        // The macro as it is being edited, as far as the check needs it
+        var edited = new MacroDefinition
+        {
+            Trigger = trigger,
+            RequiresArming = ChkRequiresArming.IsChecked == true,
+            ArmingGroupName = TxtArmingGroup.Text,
+            ProcessFilter = AppBox.App
+        };
+        if (HotkeyCheck.ClashOf(edited, _profile, _others) is not { } clash)
         {
             ConflictBox.Visibility = Visibility.Collapsed;
             return;
@@ -440,13 +507,7 @@ public partial class MacroEditorView : System.Windows.Controls.UserControl
         ConflictBox.Visibility = Visibility.Visible;
     }
 
-    private static string Signature(MacroTrigger t)
-    {
-        int primary = KeyHelper.NormalizeToVk(t.PrimaryKey);
-        if (primary == 0) return string.Empty;
-        var chords = t.ChordKeys.Select(KeyHelper.NormalizeToVk).Where(v => v != 0).OrderBy(v => v);
-        return $"{primary}|{t.RequireCtrl}{t.RequireShift}{t.RequireAlt}{t.RequireWin}|{string.Join(",", chords)}";
-    }
+    private void AppBox_AppChanged(object? sender, EventArgs e) => UpdateConflict(); // two apps can share a hotkey
 
     #endregion
 
@@ -454,7 +515,7 @@ public partial class MacroEditorView : System.Windows.Controls.UserControl
 
     private void Action_PropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName is nameof(MacroAction.DelayMs) or nameof(MacroAction.RandomJitterMs) or nameof(MacroAction.Type) or nameof(MacroAction.Key) or nameof(MacroAction.TextContent))
+        if (e.PropertyName is nameof(MacroAction.DelayMs) or nameof(MacroAction.RandomJitterMs) or nameof(MacroAction.Type) or nameof(MacroAction.Key) or nameof(MacroAction.TextContent) or nameof(MacroAction.RepeatCount))
             UpdateSummary();
         if (e.PropertyName == nameof(MacroAction.Type)) UpdateDepths();
 
@@ -468,16 +529,7 @@ public partial class MacroEditorView : System.Windows.Controls.UserControl
         int count = Actions.Count;
         StepsEmptyState.Visibility = count == 0 && !_isRecording ? Visibility.Visible : Visibility.Collapsed;
 
-        if (count == 0)
-        {
-            TxtTimelineSummary.Text = "What it does, top to bottom.";
-        }
-        else
-        {
-            long ms = Actions.Where(a => a.Type is ActionType.Delay or ActionType.KeyTap or ActionType.MouseClick).Sum(a => (long)a.DelayMs);
-            string duration = ms >= 1000 ? $"{ms / 1000.0:0.##} s" : $"{ms} ms";
-            TxtTimelineSummary.Text = $"{count} step{(count == 1 ? "" : "s")} · takes about {duration}";
-        }
+        TxtTimelineSummary.Text = count == 0 ? "What it does, top to bottom." : StepSummary.Describe(Actions);
         UpdateFooter();
     }
 
@@ -496,7 +548,7 @@ public partial class MacroEditorView : System.Windows.Controls.UserControl
         }
         else if (HasInvalidStepField())
         {
-            hint = "A step has a field marked red — type a whole number there.";
+            hint = "A step has a field marked red — type a number there, without a minus sign.";
             warn = true;
         }
         else if (Actions.Any(a => a.DelayMs < 0 || a.RandomJitterMs < 0))
@@ -673,6 +725,7 @@ public partial class MacroEditorView : System.Windows.Controls.UserControl
         _pickKeyboard.OnKeyDown += (vk, _) =>
         {
             if (_pickStep == null || vk != 0x1B) return false;
+            _escSpentAt = Environment.TickCount64;
             Dispatcher.BeginInvoke(StopPick);
             return true;
         };
@@ -805,6 +858,7 @@ public partial class MacroEditorView : System.Windows.Controls.UserControl
         _stepHook.OnKeyDown += (vk, _) =>
         {
             if (_stepCapture == null) return false;
+            if (vk == 0x1B) _escSpentAt = Environment.TickCount64;
             string name = KeyName(vk);
             Dispatcher.BeginInvoke(() =>
             {
@@ -883,7 +937,14 @@ public partial class MacroEditorView : System.Windows.Controls.UserControl
     }
 
     private void MoreToggle_Changed(object sender, RoutedEventArgs e)
-        => MorePanel.Visibility = MoreToggle.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+    {
+        bool open = MoreToggle.IsChecked == true;
+        MorePanel.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+        if (!open || !IsLoaded) return;
+        // It opens below the visible part of the column, which looked like nothing had happened: scroll to it
+        UpdateLayout();
+        MoreToggle.BringIntoView(new Rect(0, 0, MoreToggle.ActualWidth, MoreToggle.ActualHeight + MorePanel.Margin.Top + MorePanel.ActualHeight));
+    }
 
     private void ChkRequiresArming_Checked(object sender, RoutedEventArgs e)
     {
@@ -896,125 +957,6 @@ public partial class MacroEditorView : System.Windows.Controls.UserControl
         UpdateConflict();
         UpdateGroupInfo();
         UpdateFooter();
-    }
-
-    #endregion
-
-    #region App picker ("Only while this app is in front")
-
-    private void SetProcessFilter(string exe)
-    {
-        _processFilter = exe.Trim().ToLowerInvariant();
-        if (_processFilter.Length > 0 && !_processFilter.EndsWith(".exe")) _processFilter += ".exe";
-
-        if (_processFilter.Length == 0)
-        {
-            AppPickerText.Text = "Any app";
-            AppPickerText.Foreground = Res("TextSecondaryBrush");
-            AppPickerSub.Visibility = Visibility.Collapsed;
-            AppPickerImage.Visibility = Visibility.Collapsed;
-            AppPickerGlyph.Visibility = Visibility.Visible;
-            return;
-        }
-
-        var app = _apps.FirstOrDefault(a => a.ExeName.Equals(_processFilter, StringComparison.OrdinalIgnoreCase));
-        AppPickerText.Foreground = Res("TextPrimaryBrush");
-        AppPickerText.Text = app != null ? app.DisplayName : _processFilter;
-        AppPickerSub.Text = app != null ? _processFilter : "Not running right now";
-        AppPickerSub.Visibility = Visibility.Visible;
-        AppPickerImage.Source = app?.Icon;
-        AppPickerImage.Visibility = app?.Icon != null ? Visibility.Visible : Visibility.Collapsed;
-        AppPickerGlyph.Visibility = app?.Icon != null ? Visibility.Collapsed : Visibility.Visible;
-    }
-
-    private async void AppPicker_Click(object sender, RoutedEventArgs e)
-    {
-        TxtAppSearch.Text = string.Empty;
-        AppList.ItemsSource = null;
-        AppListStatus.Text = "Looking for open apps…";
-        AppListStatus.Visibility = Visibility.Visible;
-        AppPopup.IsOpen = true;
-        AppPickerBtn.Tag = "open";
-        _ = Dispatcher.InvokeAsync(() => TxtAppSearch.Focus(), System.Windows.Threading.DispatcherPriority.Input);
-
-        try
-        {
-            _apps = await Task.Run(RunningApps.List);
-        }
-        catch
-        {
-            _apps = new List<RunningApp>();
-        }
-        FilterApps();
-        SetProcessFilter(_processFilter); // picks up the icon / window title of the current choice
-    }
-
-    private void AppPopup_Closed(object? sender, EventArgs e) => AppPickerBtn.Tag = null;
-
-    private void FilterApps()
-    {
-        string q = TxtAppSearch.Text.Trim();
-        var list = q.Length == 0 ? _apps
-            : _apps.Where(a => a.Title.Contains(q, StringComparison.OrdinalIgnoreCase) ||
-                               a.ExeName.Contains(q, StringComparison.OrdinalIgnoreCase)).ToList();
-        AppList.ItemsSource = list;
-        AppList.SelectedItem = list.FirstOrDefault(a => a.ExeName.Equals(_processFilter, StringComparison.OrdinalIgnoreCase));
-        AppListStatus.Visibility = list.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        AppListStatus.Text = _apps.Count == 0 ? "No open apps found. Start your game first, or browse for its .exe." : "Nothing matches.";
-    }
-
-    private void TxtAppSearch_TextChanged(object sender, System.Windows.Controls.TextChangedEventArgs e)
-    {
-        if (AppPopup.IsOpen) FilterApps();
-    }
-
-    private void TxtAppSearch_PreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
-    {
-        if (AppList.ItemsSource is not List<RunningApp> list || list.Count == 0) return;
-        int i = AppList.SelectedIndex;
-        switch (e.Key)
-        {
-            case Key.Down: AppList.SelectedIndex = Math.Min(list.Count - 1, i + 1); break;
-            case Key.Up: AppList.SelectedIndex = Math.Max(0, i - 1); break;
-            case Key.Enter: PickApp((AppList.SelectedItem as RunningApp) ?? list[0]); break;
-            case Key.Escape: AppPopup.IsOpen = false; break;
-            default: return;
-        }
-        if (AppList.SelectedItem != null) AppList.ScrollIntoView(AppList.SelectedItem);
-        e.Handled = true;
-    }
-
-    private void AppList_PreviewMouseLeftButtonUp(object sender, MouseButtonEventArgs e)
-    {
-        if (e.OriginalSource is FrameworkElement { DataContext: RunningApp app }) PickApp(app);
-    }
-
-    private void PickApp(RunningApp app)
-    {
-        SetProcessFilter(app.ExeName);
-        AppPopup.IsOpen = false;
-    }
-
-    private void AppAny_Click(object sender, RoutedEventArgs e)
-    {
-        SetProcessFilter(string.Empty);
-        AppPopup.IsOpen = false;
-    }
-
-    private void AppBrowse_Click(object sender, RoutedEventArgs e)
-    {
-        AppPopup.IsOpen = false;
-        var dialog = new Microsoft.Win32.OpenFileDialog
-        {
-            Title = "Pick the game or app",
-            Filter = "Programs (*.exe)|*.exe"
-        };
-        if (dialog.ShowDialog(Window.GetWindow(this)) != true) return;
-
-        string exe = System.IO.Path.GetFileName(dialog.FileName).ToLowerInvariant();
-        if (!_apps.Any(a => a.ExeName == exe))
-            _apps.Add(new RunningApp { ExeName = exe, Path = dialog.FileName, Icon = RunningApps.IconFor(dialog.FileName) });
-        SetProcessFilter(exe);
     }
 
     #endregion
@@ -1081,12 +1023,14 @@ public partial class MacroEditorView : System.Windows.Controls.UserControl
                 string.IsNullOrWhiteSpace(m.ArmingKey) ? m.ModeShortName : $"{m.ModeShortName} ({m.ArmingKey})"));
             string text = $"Switches with: {list}.";
 
-            string mine = Signature(BuildTrigger());
-            var differs = members.Where(m => mine.Length > 0 && Signature(m.Trigger) != mine).ToList();
+            string mine = HotkeyCheck.Signature(BuildTrigger());
+            var differs = members.Where(m => mine.Length > 0 && HotkeyCheck.Signature(m.Trigger) != mine).ToList();
             if (differs.Count > 0)
                 text += $" Heads up: {(differs.Count == 1 ? "it uses" : "they use")} a different hotkey ({differs[0].Trigger.DisplayString}), so they won't actually share one.";
             GroupMembersText.Text = text;
         }
+        if (MacroEngine.ReservedFor(_armingKey, _settings) is { } use)
+            GroupMembersText.Text += $" Heads up: {_armingKey.ToUpperInvariant()} is {use}, so it can't switch to this macro. Pick another switch key.";
         GroupMembersBox.Visibility = Visibility.Visible;
     }
 
@@ -1095,6 +1039,7 @@ public partial class MacroEditorView : System.Windows.Controls.UserControl
         ArmKeyText.Text = _capturingArmKey ? "Press a key…"
                         : string.IsNullOrEmpty(_armingKey) ? "Set key"
                         : _armingKey.ToUpperInvariant();
+        AutomationProperties.SetName(ArmKeyBtn, $"Switch key: {ArmKeyText.Text}");
         ArmKeyText.Foreground = Res(_capturingArmKey ? "AccentTextBrush"
                                   : string.IsNullOrEmpty(_armingKey) ? "WarningBrush" : "TextPrimaryBrush");
     }
@@ -1111,11 +1056,13 @@ public partial class MacroEditorView : System.Windows.Controls.UserControl
         _armHook.OnKeyDown += (vk, _) =>
         {
             if (!_capturingArmKey) return false;
+            if (vk == 0x1B) _escSpentAt = Environment.TickCount64;
             string name = KeyName(vk);
             Dispatcher.BeginInvoke(() =>
             {
                 if (vk != 0x1B) _armingKey = name; // Esc cancels
                 StopArmKeyCapture();
+                UpdateGroupInfo();
                 UpdateFooter();
             });
             return true;
@@ -1148,41 +1095,37 @@ public partial class MacroEditorView : System.Windows.Controls.UserControl
         StopStepKeyCapture();
 
         _isRecording = true;
-        RecordText.Text = "Stop recording";
+        RecordText.Text = "Stop"; // no wider than "Record": the row has no room to spare in a small window
+        AutomationProperties.SetName(BtnRecord, "Stop recording");
         RecordIcon.IconKey = "square";
         BtnRecord.Background = Res("DangerSubtleBrush");
         BtnRecord.BorderBrush = Res("DangerBrush");
         RecordingBanner.Visibility = Visibility.Visible;
         UpdateSummary();
 
-        _mouseDownTimestamps.Clear();
-        _keyDownTimestamps.Clear();
-        _recordStopwatch = Stopwatch.StartNew();
+        var recorder = _recorder = new InputRecorder(Actions);
+        var clock = _recordStopwatch = Stopwatch.StartNew();
+
+        // Timed here, written down afterwards (in this order): the hook has to return quickly
+        void Later(Action<InputRecorder, long> note)
+        {
+            long at = clock.ElapsedMilliseconds;
+            Dispatcher.BeginInvoke(() =>
+            {
+                if (_recorder != recorder) return; // stopped meanwhile
+                note(recorder, at);
+            });
+        }
 
         _recordKeyboardHook = new LowLevelKeyboardHook();
         _recordKeyboardHook.OnKeyDown += (vk, _) =>
         {
-            if (!_isRecording) return false;
-            if (!_keyDownTimestamps.ContainsKey(vk))
-            {
-                RecordElapsedDelay();
-                _keyDownTimestamps[vk] = Stopwatch.GetTimestamp();
-            }
+            if (_isRecording) Later((r, at) => r.KeyDown(vk, KeyName(vk), at));
             return false;
         };
         _recordKeyboardHook.OnKeyUp += (vk, _) =>
         {
-            if (!_isRecording) return false;
-            string key = KeyName(vk);
-            int holdMs = 25;
-            if (_keyDownTimestamps.TryGetValue(vk, out long downTs))
-            {
-                holdMs = (int)Stopwatch.GetElapsedTime(downTs).TotalMilliseconds;
-                _keyDownTimestamps.Remove(vk);
-            }
-            holdMs = Math.Clamp(holdMs, 10, 5000);
-            Dispatcher.BeginInvoke(() => Actions.Add(new MacroAction { Type = ActionType.KeyTap, Key = key, DelayMs = holdMs }));
-            _recordStopwatch?.Restart();
+            if (_isRecording) Later((r, at) => r.KeyUp(vk, KeyName(vk), at));
             return false;
         };
         _recordKeyboardHook.Install();
@@ -1191,29 +1134,10 @@ public partial class MacroEditorView : System.Windows.Controls.UserControl
         _recordMouseHook.OnMouseEvent += (btn, isDown) =>
         {
             if (!_isRecording) return false;
-            // Clicks on this window (e.g. "Stop recording") are not part of the macro
-            if (IsCursorOverThisWindow()) return false;
-
-            if (isDown)
-            {
-                if (!_mouseDownTimestamps.ContainsKey(btn))
-                {
-                    RecordElapsedDelay();
-                    _mouseDownTimestamps[btn] = Stopwatch.GetTimestamp();
-                }
-            }
-            else
-            {
-                int holdMs = 20;
-                if (_mouseDownTimestamps.TryGetValue(btn, out long downTs))
-                {
-                    holdMs = (int)Stopwatch.GetElapsedTime(downTs).TotalMilliseconds;
-                    _mouseDownTimestamps.Remove(btn);
-                }
-                holdMs = Math.Clamp(holdMs, 10, 5000);
-                Dispatcher.BeginInvoke(() => Actions.Add(new MacroAction { Type = ActionType.MouseClick, MouseButton = btn, DelayMs = holdMs }));
-                _recordStopwatch?.Restart();
-            }
+            // Clicks on this window (e.g. "Stop recording") are not part of the macro. A release always
+            // counts: the recorder ignores it unless it saw the press.
+            if (!isDown) Later((r, at) => r.MouseUp(btn, at));
+            else if (!IsCursorOverThisWindow()) Later((r, at) => r.MouseDown(btn, at));
             return false;
         };
         _recordMouseHook.Install();
@@ -1224,6 +1148,7 @@ public partial class MacroEditorView : System.Windows.Controls.UserControl
         if (!_isRecording) return;
         _isRecording = false;
         RecordText.Text = "Record";
+        AutomationProperties.SetName(BtnRecord, "Record");
         RecordIcon.IconKey = "circle-dot";
         BtnRecord.ClearValue(BackgroundProperty);
         BtnRecord.ClearValue(BorderBrushProperty);
@@ -1234,36 +1159,11 @@ public partial class MacroEditorView : System.Windows.Controls.UserControl
         _recordMouseHook?.Dispose();
         _recordMouseHook = null;
 
-        // Flush keys or buttons that were still held down
-        foreach (var kvp in _keyDownTimestamps)
-        {
-            int holdMs = Math.Clamp((int)Stopwatch.GetElapsedTime(kvp.Value).TotalMilliseconds, 10, 5000);
-            Actions.Add(new MacroAction { Type = ActionType.KeyTap, Key = KeyName(kvp.Key), DelayMs = holdMs });
-        }
-        _keyDownTimestamps.Clear();
-
-        foreach (var kvp in _mouseDownTimestamps)
-        {
-            int holdMs = Math.Clamp((int)Stopwatch.GetElapsedTime(kvp.Value).TotalMilliseconds, 10, 5000);
-            Actions.Add(new MacroAction { Type = ActionType.MouseClick, MouseButton = kvp.Key, DelayMs = holdMs });
-        }
-        _mouseDownTimestamps.Clear();
-
-        _recordStopwatch?.Stop();
+        // Lets go of keys and buttons that were still held down
+        _recorder?.Finish(_recordStopwatch?.ElapsedMilliseconds ?? 0);
+        _recorder = null;
+        _recordStopwatch = null;
         UpdateSummary();
-    }
-
-    private void RecordElapsedDelay()
-    {
-        if (_recordStopwatch == null) return;
-        int elapsed = (int)_recordStopwatch.ElapsedMilliseconds;
-        // The gap before the very first input is just "time to switch to the game", not part of the macro
-        bool first = Actions.Count == 0 && _keyDownTimestamps.Count == 0 && _mouseDownTimestamps.Count == 0;
-        if (elapsed >= 10 && !first)
-        {
-            Dispatcher.BeginInvoke(() => Actions.Add(new MacroAction { Type = ActionType.Delay, DelayMs = elapsed }));
-        }
-        _recordStopwatch.Restart();
     }
 
     private bool IsCursorOverThisWindow()

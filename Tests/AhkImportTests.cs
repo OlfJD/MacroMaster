@@ -75,6 +75,64 @@ public class AhkImportTests
         Assert.Equal(new[] { "a" }, m.Trigger.ChordKeys);
     }
 
+    [Theory]
+    [InlineData("while GetKeyState(\"XButton1\", \"P\")\n{\nClick\nSleep 50\n}")]
+    [InlineData("Loop\n{\nif !GetKeyState(\"XButton1\", \"P\")\nbreak\nClick\nSleep 50\n}")]
+    [InlineData("Loop\n{\nGetKeyState, state, XButton1, P\nif state = U\nbreak\nClick\nSleep 50\n}")]
+    public void A_loop_while_its_own_hotkey_is_held_becomes_while_held(string body)
+    {
+        // Became a "once" macro that also needed its own button as an extra key: it never ran
+        var m = Assert.Single(AhkScriptParser.ParseAhkContent($"~XButton1::\n{body}\nreturn", "Test"));
+        Assert.Equal(ExecutionMode.HoldWhileDown, m.Mode);
+        Assert.Empty(m.Trigger.ChordKeys);
+        Assert.True(m.IsEnabled);
+        Assert.Equal("Mouse Click: Left (Hold 50ms), Wait: 50 ms", Steps(m));
+    }
+
+    [Fact]
+    public void A_left_click_hotkey_comes_in_switched_off()
+    {
+        // Live at once it would take over every click on the PC, drag and drop included
+        var m = Assert.Single(AhkScriptParser.ParseAhkContent("~LButton::\nwhile GetKeyState(\"LButton\", \"P\")\n{\nClick\nSleep 50\n}\nreturn", "Test"));
+        Assert.False(m.IsEnabled);
+        Assert.Contains("switched off", m.Description);
+    }
+
+    [Fact]
+    public void Extra_keys_go_to_the_hotkeys_they_belong_to()
+    {
+        var macros = AhkScriptParser.ParseAhkContent("""
+            #HotIf GetKeyState("XButton2", "P") && !GetKeyState("Shift", "P")
+            F7::Send "{a}"
+            #HotIf Ready()
+            F8::Send "{b}"
+            #HotIf
+            F9::Send "{c}"
+            Ready() {
+                return GetKeyState("ö", "P")
+            }
+            """, "Test");
+        Assert.Equal(new[] { "F7: XButton2", "F8: ö", "F9: " }, macros.Select(m => $"{m.Trigger.PrimaryKey}: {string.Join("+", m.Trigger.ChordKeys)}"));
+    }
+
+    [Theory]
+    [InlineData("LControl", 0x11)]
+    [InlineData("RControl", 0x11)]
+    [InlineData("NumpadEnter", 0x0D)]
+    [InlineData("NumpadAdd", 0x6B)]
+    [InlineData("NumpadDot", 0x6E)]
+    [InlineData("BS", 0x08)]
+    [InlineData("AppsKey", 0x5D)]
+    [InlineData("Browser_Back", 0xA6)]
+    [InlineData("vk41", 0x41)]
+    [InlineData("vk41sc01E", 0x41)]
+    public void AutoHotkeys_key_names_are_known(string name, int vk)
+        => Assert.Equal(vk, Core.Native.KeyHelper.NormalizeToVk(name));
+
+    [Fact]
+    public void Numbers_that_are_too_big_do_not_end_the_import()
+        => Assert.Single(AhkScriptParser.ParseAhkContent("F7::\nDllCall(\"mouse_event\", 1, 99999999999, 5)\nSleep 99999999999\nreturn", "Test"));
+
     [Fact]
     public void Skate_mode_scripts_keep_braced_keys_inside_their_modes()
     {

@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Windows.Input;
+using MacroMaster.Core.Models;
 
 namespace MacroMaster.Core.Native;
 
@@ -14,6 +15,28 @@ public static class KeyHelper
         return _vkCache.GetOrAdd(key, ParseKeyName);
     }
 
+    /// <summary>The virtual key Windows uses for a mouse button.</summary>
+    public static int MouseButtonToVk(MouseButtonType button) => button switch
+    {
+        MouseButtonType.Left => 0x01,
+        MouseButtonType.Right => 0x02,
+        MouseButtonType.Middle => 0x04,
+        MouseButtonType.XButton1 => 0x05,
+        MouseButtonType.XButton2 => 0x06,
+        _ => 0
+    };
+
+    /// <summary>The mouse button behind a virtual key, or null for a keyboard key.</summary>
+    public static MouseButtonType? VkToMouseButton(int vk) => vk switch
+    {
+        0x01 => MouseButtonType.Left,
+        0x02 => MouseButtonType.Right,
+        0x04 => MouseButtonType.Middle,
+        0x05 => MouseButtonType.XButton1,
+        0x06 => MouseButtonType.XButton2,
+        _ => null
+    };
+
     private static int ParseKeyName(string key)
     {
         string k = key.Trim().ToLowerInvariant();
@@ -25,13 +48,14 @@ public static class KeyHelper
             "mbutton" or "middleclick" or "middle click" or "mclick" or "mouse3" => 0x04,
             "xbutton1" or "mouse4" or "mouse 4" or "x1" => 0x05,
             "xbutton2" or "mouse5" or "mouse 5" or "x2" => 0x06,
-            "backspace" or "back" => 0x08,
+            "ctrlbreak" => 0x03,
+            "backspace" or "back" or "bs" => 0x08,
             "tab" => 0x09,
-            "enter" or "return" => 0x0D,
+            "enter" or "return" or "numpadenter" => 0x0D,
             "shift" or "lshift" or "rshift" => 0x10,
-            "ctrl" or "lctrl" or "rctrl" or "control" => 0x11,
+            "ctrl" or "lctrl" or "rctrl" or "control" or "lcontrol" or "rcontrol" => 0x11,
             "alt" or "lalt" or "ralt" => 0x12,
-            "pause" => 0x13,
+            "pause" or "break" => 0x13,
             "caps" or "capslock" => 0x14,
             "esc" or "escape" => 0x1B,
             "space" or "spacebar" => 0x20,
@@ -56,11 +80,23 @@ public static class KeyHelper
             "numpad7" or "num7" => 0x67,
             "numpad8" or "num8" => 0x68,
             "numpad9" or "num9" => 0x69,
-            "multiply" or "num*" => 0x6A,
-            "add" or "num+" => 0x6B,
-            "subtract" or "num-" => 0x6D,
-            "decimal" or "num." => 0x6E,
-            "divide" or "num/" => 0x6F,
+            "multiply" or "num*" or "numpadmult" => 0x6A,
+            "add" or "num+" or "numpadadd" => 0x6B,
+            "subtract" or "num-" or "numpadsub" => 0x6D,
+            "decimal" or "num." or "numpaddot" => 0x6E,
+            "divide" or "num/" or "numpaddiv" => 0x6F,
+            // AutoHotkey's names for the numpad with Num Lock off (it then sends the navigation keys)
+            "numpadclear" => 0x0C,
+            "numpadpgup" => 0x21,
+            "numpadpgdn" => 0x22,
+            "numpadend" => 0x23,
+            "numpadhome" => 0x24,
+            "numpadleft" => 0x25,
+            "numpadup" => 0x26,
+            "numpadright" => 0x27,
+            "numpaddown" => 0x28,
+            "numpadins" => 0x2D,
+            "numpaddel" => 0x2E,
             "f1" => 0x70,
             "f2" => 0x71,
             "f3" => 0x72,
@@ -85,6 +121,17 @@ public static class KeyHelper
             "f22" => 0x85,
             "f23" => 0x86,
             "f24" => 0x87,
+            "browser_back" => 0xA6,
+            "browser_forward" => 0xA7,
+            "browser_refresh" => 0xA8,
+            "browser_stop" => 0xA9,
+            "browser_search" => 0xAA,
+            "browser_favorites" => 0xAB,
+            "browser_home" => 0xAC,
+            "launch_mail" => 0xB4,
+            "launch_media" => 0xB5,
+            "launch_app1" => 0xB6,
+            "launch_app2" => 0xB7,
             "volume_mute" or "mute" => 0xAD,
             "volume_down" or "volumedown" => 0xAE,
             "volume_up" or "volumeup" => 0xAF,
@@ -126,7 +173,7 @@ public static class KeyHelper
         {
             case "win" or "lwin" or "windows": return 0x5B;
             case "rwin": return 0x5C;
-            case "apps" or "menu" or "contextmenu": return 0x5D;
+            case "apps" or "menu" or "contextmenu" or "appskey": return 0x5D;
             case "numlock": return 0x90;
             case "scrolllock" or "scroll": return 0x91;
         }
@@ -137,6 +184,10 @@ public static class KeyHelper
         {
             return raw;
         }
+
+        // AutoHotkey's way to name a key by its code: "vk41" or "vk41sc01E"
+        var ahkCode = System.Text.RegularExpressions.Regex.Match(k, "^vk([0-9a-f]{1,2})(sc[0-9a-f]+)?$");
+        if (ahkCode.Success) return Convert.ToInt32(ahkCode.Groups[1].Value, 16);
 
         if (Enum.TryParse<Key>(k, true, out var wpfKey))
         {

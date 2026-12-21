@@ -42,6 +42,95 @@ public class SaveAndErrorTests : IDisposable
     }
 
     [Fact]
+    public void Loading_waits_for_a_file_another_program_has_open_for_a_moment()
+    {
+        // Counted as broken: the older backup was loaded, and the next save replaced the newer file with it
+        MacroJsonSerializer.SaveProfiles(Profiles("older"), ProfilesFile);
+        MacroJsonSerializer.SaveProfiles(Profiles("newest"), ProfilesFile);
+        var locked = new FileStream(ProfilesFile, FileMode.Open, FileAccess.Read, FileShare.None);
+        var unlock = Task.Delay(250).ContinueWith(_ => locked.Dispose());
+
+        var load = MacroJsonSerializer.LoadProfiles(ProfilesFile);
+
+        unlock.Wait();
+        Assert.Equal("newest", load.Profiles!.Single().Name);
+        Assert.Equal(MacroJsonSerializer.ProfileProblem.None, load.Problem);
+    }
+
+    [Fact]
+    public void A_file_that_stays_locked_is_left_alone_and_kept_before_the_next_save()
+    {
+        MacroJsonSerializer.SaveProfiles(Profiles("older"), ProfilesFile);
+        MacroJsonSerializer.SaveProfiles(Profiles("newest"), ProfilesFile);
+        using (new FileStream(ProfilesFile, FileMode.Open, FileAccess.Read, FileShare.Delete))
+        {
+            var load = MacroJsonSerializer.LoadProfiles(ProfilesFile, waitForLockMs: 200);
+            Assert.Equal("older", load.Profiles!.Single().Name);
+            Assert.Equal(MacroJsonSerializer.ProfileProblem.Locked, load.Problem);
+            Assert.ThrowsAny<IOException>(() => MacroJsonSerializer.KeepCopy(ProfilesFile)); // no save yet either
+        }
+        Assert.True(File.Exists(ProfilesFile)); // not moved away as "broken"
+
+        MacroJsonSerializer.KeepCopy(ProfilesFile);
+        MacroJsonSerializer.SaveProfiles(Profiles("changed"), ProfilesFile);
+        string kept = Assert.Single(Directory.GetFiles(_dir, "profiles.not-loaded-*.json"));
+        Assert.Equal("newest", MacroJsonSerializer.LoadProfiles(kept).Profiles!.Single().Name);
+    }
+
+    [Fact]
+    public void A_missing_file_is_restored_from_its_backup()
+    {
+        MacroJsonSerializer.SaveProfiles(Profiles("a"), ProfilesFile);
+        MacroJsonSerializer.SaveProfiles(Profiles("b"), ProfilesFile);
+        File.Delete(ProfilesFile);
+
+        var load = MacroJsonSerializer.LoadProfiles(ProfilesFile);
+        Assert.Equal("a", load.Profiles!.Single().Name);
+        Assert.Equal(MacroJsonSerializer.ProfileProblem.Missing, load.Problem);
+
+        File.Delete(ProfilesFile + ".bak");
+        load = MacroJsonSerializer.LoadProfiles(ProfilesFile); // a new user
+        Assert.Null(load.Profiles);
+        Assert.Equal(MacroJsonSerializer.ProfileProblem.None, load.Problem);
+    }
+
+    [Fact]
+    public void A_broken_file_is_moved_aside_and_the_backup_loaded()
+    {
+        MacroJsonSerializer.SaveProfiles(Profiles("a"), ProfilesFile);
+        MacroJsonSerializer.SaveProfiles(Profiles("b"), ProfilesFile);
+        File.WriteAllText(ProfilesFile, "[ { \"Name\": ");
+
+        var load = MacroJsonSerializer.LoadProfiles(ProfilesFile);
+        Assert.Equal("a", load.Profiles!.Single().Name);
+        Assert.Equal(MacroJsonSerializer.ProfileProblem.Broken, load.Problem);
+        Assert.True(File.Exists(load.BrokenFileBackup));
+    }
+
+    [Fact]
+    public void Lists_a_file_leaves_out_are_filled_in()
+    {
+        // "ChordKeys": null threw on every key press
+        const string macro = """{"Name":null,"Actions":[null,{"Type":2,"Key":null}],"Trigger":{"PrimaryKey":"l","ChordKeys":null},"ProcessFilter":null,"ArmingKey":null}""";
+        const string profile = """[null,{"Name":"x","TargetProcesses":null,"Macros":[null,""" + macro + """]}]""";
+
+        File.WriteAllText(ProfilesFile, profile);
+        var loaded = MacroJsonSerializer.LoadProfiles(ProfilesFile).Profiles!;
+        File.WriteAllText(ProfilesFile, profile.Replace("[null,{\"Name\":\"x\"", "[{\"Name\":\"x\""));
+        var imported = MacroJsonSerializer.ImportProfiles(ProfilesFile);
+        File.WriteAllText(ProfilesFile, "[" + macro + "]");
+        var macros = MacroJsonSerializer.ImportMacros(ProfilesFile);
+        macros[0].IsEnabled = true;
+
+        foreach (var profiles in new[] { loaded, imported, new() { Profile("P", Array.Empty<string>(), macros[0]) } })
+        {
+            using var h = new EngineHarness(profiles.ToArray());
+            Assert.Single(profiles.Single().Macros.Single().Actions);
+            Assert.True(h.Tap(L));
+        }
+    }
+
+    [Fact]
     public void A_step_that_fails_ends_the_run_says_so_and_lets_go_of_what_it_held()
     {
         var m = Macro("Broken", "l", actions: new[]

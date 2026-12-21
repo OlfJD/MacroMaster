@@ -104,6 +104,38 @@ public sealed class EmptyToCollapsedConverter : IValueConverter
     public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) => Binding.DoNothing;
 }
 
+/// <summary>"destiny2.exe" → " · destiny2.exe", "" → "": the optional end of a line.</summary>
+public sealed class DotPrefixConverter : IValueConverter
+{
+    public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
+        => value is string { Length: > 0 } s ? $" · {s}" : string.Empty;
+
+    public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) => Binding.DoNothing;
+}
+
+/// <summary>
+/// The line under a macro's name is "category · app · description", each of them optional. Parameter: "app" or
+/// "description" = is something before it, so it needs a dot; "line" = is there anything to show at all.
+/// </summary>
+public sealed class DetailLineConverter : IValueConverter
+{
+    public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
+    {
+        if (value is not MacroDefinition m) return Visibility.Collapsed;
+        bool category = m.OwnCategory.Length > 0;
+        bool app = !string.IsNullOrWhiteSpace(m.ProcessFilter) && m.ProcessFilter.Trim() != "*";
+        bool shown = parameter switch
+        {
+            "app" => category,
+            "description" => category || app,
+            _ => category || app || !string.IsNullOrWhiteSpace(m.Description)
+        };
+        return shown ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) => Binding.DoNothing;
+}
+
 public sealed class IndexPlusOneConverter : IValueConverter
 {
     public object Convert(object value, Type targetType, object parameter, CultureInfo culture)

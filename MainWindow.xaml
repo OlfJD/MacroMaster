@@ -83,7 +83,7 @@
                                 <Grid Background="Transparent">
                                     <Grid.ContextMenu>
                                         <ContextMenu>
-                                            <MenuItem Header="Rename…" Click="RenameProfile_Click">
+                                            <MenuItem Header="Edit…" Click="EditProfile_Click" ToolTip="Change its name or the game it works in">
                                                 <MenuItem.Icon><controls:AppIcon IconKey="pencil" Size="16"/></MenuItem.Icon>
                                             </MenuItem>
                                             <MenuItem Header="Export to a file…" Click="ExportProfile_Click" ToolTip="Save this profile and its macros as a file, to back it up or share it">
@@ -103,8 +103,10 @@
                                     <controls:AppIcon x:Name="ProfileIcon" IconKey="{Binding IconKey}" Size="16" Margin="0,0,10,0"/>
                                     <StackPanel Grid.Column="1" VerticalAlignment="Center">
                                         <TextBlock x:Name="ProfileName" Text="{Binding Name}" FontSize="13" TextTrimming="CharacterEllipsis"/>
-                                        <TextBlock x:Name="ProfileState" FontSize="12" Foreground="{StaticResource TextMutedBrush}" Margin="0,1,0,0"
-                                                   Text="{Binding Macros.Count, Mode=OneWay, Converter={StaticResource MacroCount}}"/>
+                                        <!-- "7 macros · destiny2.exe": a profile for one game does nothing anywhere else -->
+                                        <TextBlock x:Name="ProfileState" FontSize="12" Foreground="{StaticResource TextMutedBrush}" Margin="0,1,0,0" TextTrimming="CharacterEllipsis"><Run
+                                                   Text="{Binding Macros.Count, Mode=OneWay, Converter={StaticResource MacroCount}}"/><Run
+                                                   Text="{Binding AppsText, Mode=OneWay, Converter={StaticResource DotPrefix}}"/></TextBlock>
                                     </StackPanel>
                                     <CheckBox x:Name="ProfileSwitch" Grid.Column="2" Style="{StaticResource Switch}" Margin="8,0,0,0"
                                               IsChecked="{Binding IsOn, Mode=OneWay}" Checked="ProfileSwitch_Changed" Unchecked="ProfileSwitch_Changed"
@@ -168,8 +170,14 @@
                 </controls:SmoothBorder>
 
                 <StackPanel>
-                    <TextBlock x:Name="TxtProfileTitle" Text="Profile" Style="{StaticResource H1}" TextTrimming="CharacterEllipsis"/>
-                    <TextBlock x:Name="TxtProfileSubtitle" Text="0 macros" Style="{StaticResource Caption}" FontSize="13" Margin="0,4,0,0"/>
+                    <DockPanel HorizontalAlignment="Left" Margin="0,0,16,0">
+                        <Button x:Name="BtnEditProfile" DockPanel.Dock="Right" Style="{StaticResource IconButton}" Margin="6,4,0,0" Click="EditProfile_Click"
+                                ToolTip="Change this profile's name or the game it works in" AutomationProperties.Name="Edit profile">
+                            <controls:AppIcon IconKey="pencil" Size="16"/>
+                        </Button>
+                        <TextBlock x:Name="TxtProfileTitle" Text="Profile" Style="{StaticResource H1}" TextTrimming="CharacterEllipsis"/>
+                    </DockPanel>
+                    <TextBlock x:Name="TxtProfileSubtitle" Text="0 macros" Style="{StaticResource Caption}" FontSize="13" Margin="0,4,16,0" TextTrimming="CharacterEllipsis"/>
                 </StackPanel>
                 <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                     <Button Style="{StaticResource SecondaryButton}" Margin="0,0,8,0" Click="ImportAhkBtn_Click" AutomationProperties.Name="Import" ToolTip="Add an exported macro or profile file, or convert AutoHotkey (.ahk) scripts into macros. You can also drop files onto the window.">
@@ -195,7 +203,7 @@
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
                 <Grid>
-                    <TextBox x:Name="TxtSearch" Style="{StaticResource Input}" Padding="32,0,10,0" Tag="Search macros" TextChanged="TxtSearch_TextChanged"/>
+                    <TextBox x:Name="TxtSearch" Style="{StaticResource Input}" Padding="32,0,10,0" Tag="Search macros" AutomationProperties.Name="Search macros" TextChanged="TxtSearch_TextChanged"/>
                     <controls:AppIcon IconKey="search" Size="16" Foreground="{StaticResource TextMutedBrush}" HorizontalAlignment="Left" Margin="11,0,0,0" IsHitTestVisible="False"/>
                 </Grid>
                 <controls:SmoothBorder Grid.Column="2" Style="{StaticResource SegmentGroup}">
@@ -349,19 +357,27 @@
                                             <TextBlock Text="{Binding Name}" FontSize="14" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" ToolTip="{Binding Name}"/>
                                         </DockPanel>
 
+                                        <!-- Switched on, but its hotkey does nothing: takes the place of the details until it's solved -->
+                                        <DockPanel x:Name="ProblemLine" Margin="0,3,0,0" Visibility="Collapsed" ToolTip="{Binding Problem}">
+                                            <controls:AppIcon IconKey="alert" Size="12" Foreground="{StaticResource WarningBrush}" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                                            <TextBlock Text="{Binding Problem}" FontSize="12" Foreground="{StaticResource WarningBrush}" TextTrimming="CharacterEllipsis"/>
+                                        </DockPanel>
+
                                         <!-- Category · app · description; the description fills the rest and ellipsizes -->
-                                        <DockPanel Margin="0,3,0,0">
-                                            <TextBlock Text="{Binding Category}" FontSize="12" Foreground="{StaticResource TextSecondaryBrush}" VerticalAlignment="Center"/>
+                                        <Grid x:Name="DetailLine">
+                                        <DockPanel Margin="0,3,0,0" Visibility="{Binding Converter={StaticResource DetailLine}, ConverterParameter=line}">
+                                            <TextBlock Text="{Binding OwnCategory}" FontSize="12" Foreground="{StaticResource TextSecondaryBrush}" VerticalAlignment="Center"/>
                                             <StackPanel Orientation="Horizontal" Visibility="{Binding ProcessFilter, Converter={StaticResource IsGlobalProcess}}">
-                                                <TextBlock Text="  ·  " FontSize="12" Foreground="{StaticResource TextMutedBrush}"/>
+                                                <TextBlock Text="  ·  " FontSize="12" Foreground="{StaticResource TextMutedBrush}" Visibility="{Binding Converter={StaticResource DetailLine}, ConverterParameter=app}"/>
                                                 <controls:AppIcon IconKey="monitor" Size="12" Foreground="{StaticResource TextMutedBrush}" Margin="0,0,4,0"/>
                                                 <TextBlock Text="{Binding ProcessFilter}" FontSize="12" Foreground="{StaticResource TextMutedBrush}"/>
                                             </StackPanel>
                                             <DockPanel Visibility="{Binding Description, Converter={StaticResource EmptyToCollapsed}}">
-                                                <TextBlock Text="  ·  " FontSize="12" Foreground="{StaticResource TextMutedBrush}"/>
+                                                <TextBlock Text="  ·  " FontSize="12" Foreground="{StaticResource TextMutedBrush}" Visibility="{Binding Converter={StaticResource DetailLine}, ConverterParameter=description}"/>
                                                 <TextBlock Text="{Binding Description}" FontSize="12" Foreground="{StaticResource TextMutedBrush}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Description}"/>
                                             </DockPanel>
                                         </DockPanel>
+                                        </Grid>
                                     </StackPanel>
 
                                     <!-- Trigger keycaps -->
@@ -407,6 +423,13 @@
                                     <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True">
                                         <Setter TargetName="RowActions" Property="Opacity" Value="1"/>
                                     </DataTrigger>
+                                    <DataTrigger Binding="{Binding IsKeyboardFocusWithin, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True">
+                                        <Setter TargetName="RowActions" Property="Opacity" Value="1"/>
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding Problem, Converter={StaticResource EmptyToCollapsed}}" Value="{x:Static Visibility.Visible}">
+                                        <Setter TargetName="ProblemLine" Property="Visibility" Value="Visible"/>
+                                        <Setter TargetName="DetailLine" Property="Visibility" Value="Collapsed"/>
+                                    </DataTrigger>
                                     <DataTrigger Binding="{Binding IsChecked, ElementName=EnableSwitch}" Value="False">
                                         <Setter TargetName="InfoPanel" Property="Opacity" Value="0.45"/>
                                         <Setter TargetName="TriggerCaps" Property="Opacity" Value="0.45"/>
@@ -436,7 +459,7 @@
                         <TextBlock x:Name="EmptyTitle" Text="No macros yet" Style="{StaticResource H2}" HorizontalAlignment="Center"/>
                         <TextBlock x:Name="EmptyBody" Text="Create one from scratch, record your inputs, or drop an AutoHotkey script anywhere on this window."
                                    Style="{StaticResource Caption}" FontSize="13" TextAlignment="Center" TextWrapping="Wrap" Margin="0,6,0,16"/>
-                        <Button x:Name="EmptyAction" Style="{StaticResource PrimaryButton}" HorizontalAlignment="Center" Click="NewMacroBtn_Click">
+                        <Button x:Name="EmptyAction" AutomationProperties.Name="New macro" Style="{StaticResource PrimaryButton}" HorizontalAlignment="Center" Click="NewMacroBtn_Click">
                             <StackPanel Orientation="Horizontal">
                                 <controls:AppIcon IconKey="plus" Size="16" Margin="0,0,8,0"/>
                                 <TextBlock Text="New macro" VerticalAlignment="Center"/>
