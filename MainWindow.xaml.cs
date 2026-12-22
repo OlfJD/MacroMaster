@@ -1291,6 +1291,7 @@ public partial class MainWindow : Window
             _hudOverlay?.ShowNotification("This is a notification", "It shows up here when a macro starts or stops", "logo", AccentTheme.Current,
                                           position, Math.Max(2500, _engine.Settings.HudDurationMs), spot);
         bool wasAutostart = _engine.Settings.StartWithWindows, wasAdmin = _engine.Settings.StartAsAdmin;
+        string quickOpenBefore = _engine.Settings.QuickOpenKey;
         page.Finished += saved =>
         {
             ClosePage();
@@ -1306,9 +1307,10 @@ public partial class MainWindow : Window
             ApplyModeIndicator(_engine.ModeIndicatorText); // picks up a new position
             // A key MacroMaster uses itself never reaches a macro: say so if this change took one away
             var dead = _engine.Profiles.SelectMany(p => p.Macros)
-                              .FirstOrDefault(m => m.IsEnabled && MacroEngine.ReservedFor(m.Trigger.PrimaryKey, _engine.Settings) != null);
-            if (dead == null) Notify("Settings saved", "Changes are live", "logo");
-            else Notify($"“{dead.Name}” can't run any more", $"Its hotkey is now {MacroEngine.ReservedFor(dead.Trigger.PrimaryKey, _engine.Settings)}", "shield-alert", "#F5B83D", 6000);
+                              .FirstOrDefault(m => m.IsEnabled && HotkeyCheck.Reserved(m.Trigger, _engine.Settings) != null);
+            if (dead != null) Notify($"“{dead.Name}” can't run any more", $"Its hotkey is now {HotkeyCheck.Reserved(dead.Trigger, _engine.Settings)?.Use}", "shield-alert", "#F5B83D", 6000);
+            else if (_engine.Settings.QuickOpenKey is { Length: > 0 } key && key != quickOpenBefore) Notify("Settings saved", $"{key} opens MacroMaster", "logo");
+            else Notify("Settings saved", "Changes are live", "logo");
         };
         ShowPage(page);
     }

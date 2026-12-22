@@ -480,9 +480,9 @@ public partial class MacroEditorView : System.Windows.Controls.UserControl
         }
 
         var trigger = BuildTrigger();
-        if (HotkeyCheck.ReservedKey(trigger, _settings) is { } reserved)
+        if (HotkeyCheck.Reserved(trigger, _settings) is { } reserved)
         {
-            ConflictText.Text = $"{reserved.ToUpperInvariant()} is {MacroEngine.ReservedFor(reserved, _settings)}, which always goes first: this macro would never run. " +
+            ConflictText.Text = $"{reserved.Keys} is {reserved.Use}, which always goes first: this macro would never run. " +
                                 "Pick another hotkey, or change that key in Settings.";
             ConflictBox.Visibility = Visibility.Visible;
             return;

@@ -37,6 +37,31 @@ public static class KeyHelper
         _ => null
     };
 
+    /// <summary>Low-level hooks report left/right modifier codes; match them against generic ones.</summary>
+    public static bool KeyMatches(int vkCode, int targetVk)
+    {
+        if (targetVk == 0) return false;
+        if (vkCode == targetVk) return true;
+        return targetVk switch
+        {
+            0x10 => vkCode is 0xA0 or 0xA1,
+            0x11 => vkCode is 0xA2 or 0xA3,
+            0x12 => vkCode is 0xA4 or 0xA5,
+            0x5B => vkCode is 0x5C,
+            _ => false
+        };
+    }
+
+    /// <summary>Generic modifier a key belongs to (left/right Shift → Shift), or 0 for any other key.</summary>
+    public static int ModifierGroup(int vk) => vk switch
+    {
+        0x10 or 0xA0 or 0xA1 => 0x10,
+        0x11 or 0xA2 or 0xA3 => 0x11,
+        0x12 or 0xA4 or 0xA5 => 0x12,
+        0x5B or 0x5C => 0x5B,
+        _ => 0
+    };
+
     private static int ParseKeyName(string key)
     {
         string k = key.Trim().ToLowerInvariant();
@@ -189,7 +214,8 @@ public static class KeyHelper
         var ahkCode = System.Text.RegularExpressions.Regex.Match(k, "^vk([0-9a-f]{1,2})(sc[0-9a-f]+)?$");
         if (ahkCode.Success) return Convert.ToInt32(ahkCode.Groups[1].Value, 16);
 
-        if (Enum.TryParse<Key>(k, true, out var wpfKey))
+        // Names only: TryParse also reads "12" as key number 12 and "l, m" as two keys mixed into another one
+        if (char.IsLetter(k[0]) && !k.Contains(',') && Enum.TryParse<Key>(k, true, out var wpfKey))
         {
             return KeyInterop.VirtualKeyFromKey(wpfKey);
         }

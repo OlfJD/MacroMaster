@@ -85,12 +85,13 @@
                             </Border>
                             <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,16,0">
                                 <TextBlock Text="Quick open" Style="{StaticResource RowTitle}"/>
-                                <TextBlock Text="Brings MacroMaster in front of everything, e.g. to make a macro mid-game. Press it again to send it back. Leave empty to turn it off."
+                                <TextBlock Text="Brings MacroMaster in front of everything, e.g. to make a macro mid-game. Press it again to send it back. One key or several together, like Ö&#160;+&#160;Ä&#160;+&#160;Ü&#160;+&#160;L. Leave empty to turn it off."
                                            Style="{StaticResource Hint}"/>
                             </StackPanel>
                             <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
-                                <TextBox x:Name="TxtQuickOpen" Style="{StaticResource HotkeyBox}" Tag="None" AutomationProperties.Name="Quick-open key"/>
-                                <Button x:Name="BtnCaptureQuickOpen" Style="{StaticResource CaptureButton}" Content="Capture" AutomationProperties.Name="Capture the quick-open key" Click="BtnCaptureQuickOpen_Click" ToolTip="Click, then press a key"/>
+                                <TextBox x:Name="TxtQuickOpen" Style="{StaticResource HotkeyBox}" Width="Auto" MinWidth="110" MaxWidth="200" Tag="None" AutomationProperties.Name="Quick-open key"
+                                         LostKeyboardFocus="TxtQuickOpen_LostKeyboardFocus"/>
+                                <Button x:Name="BtnCaptureQuickOpen" Style="{StaticResource CaptureButton}" Content="Capture" AutomationProperties.Name="Capture the quick-open key" Click="BtnCaptureQuickOpen_Click" ToolTip="Click, then press a key, or hold several together"/>
                             </StackPanel>
                         </Grid>
                     </StackPanel>

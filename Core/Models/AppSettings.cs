@@ -52,7 +52,10 @@ public class AppSettings
         LegacyKillswitchKey = null;
     }
 
-    /// <summary>Key that brings the MacroMaster window in front of everything (and sends it back again). "" = off.</summary>
+    /// <summary>
+    /// Key or combination ("Ö + Ä + Ü + L", see <see cref="Native.KeyCombo"/>) that brings the MacroMaster
+    /// window in front of everything (and sends it back again). "" = off.
+    /// </summary>
     public string QuickOpenKey { get; set; } = string.Empty;
 
     // HUD / OSD Overlay Settings

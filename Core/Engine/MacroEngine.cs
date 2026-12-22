@@ -306,14 +306,15 @@ public class MacroEngine : IDisposable
 
     /// <summary>
     /// What MacroMaster itself uses this key for ("the engine on / off key"), or null. These keys are
-    /// handled before any macro, so a macro on one never runs.
+    /// handled before any macro, so a macro on one never runs. One key of a quick-open combination is
+    /// free to use, see <see cref="HotkeyCheck.Reserved"/> for whole hotkeys.
     /// </summary>
     public static string? ReservedFor(string key, AppSettings settings)
     {
         int vk = KeyHelper.NormalizeToVk(key);
         if (vk == 0) return null;
         if (vk == KeyHelper.NormalizeToVk(settings.EngineToggleKey)) return "the engine on / off key";
-        if (vk == KeyHelper.NormalizeToVk(settings.QuickOpenKey)) return "the quick-open key";
+        if (KeyCombo.Parse(settings.QuickOpenKey) is { Keys: [var quickOpen] } && vk == quickOpen) return "the quick-open key";
         return null;
     }
 
@@ -346,7 +347,7 @@ public class MacroEngine : IDisposable
         }
 
         // Quick open also works while paused: it opens the app, it doesn't run a macro
-        if (!string.IsNullOrWhiteSpace(Settings.QuickOpenKey) && vkCode == KeyHelper.NormalizeToVk(Settings.QuickOpenKey))
+        if (KeyCombo.Parse(Settings.QuickOpenKey) is { } quickOpen && quickOpen.IsCompletedBy(vkCode, IsKeyDown))
         {
             OnQuickOpenRequested?.Invoke();
             return true;
@@ -364,7 +365,7 @@ public class MacroEngine : IDisposable
             foreach (var macro in profile.Macros)
             {
                 if (!macro.IsEnabled || !macro.RequiresArming || string.IsNullOrWhiteSpace(macro.ArmingKey)) continue;
-                if (!KeyMatches(vkCode, KeyHelper.NormalizeToVk(macro.ArmingKey))) continue;
+                if (!KeyHelper.KeyMatches(vkCode, KeyHelper.NormalizeToVk(macro.ArmingKey))) continue;
 
                 bool changed = !macro.IsCurrentlyArmed;
                 foreach (var other in profile.Macros)
@@ -393,7 +394,7 @@ public class MacroEngine : IDisposable
             {
                 if (!macro.IsEnabled) continue;
                 // Cheap checks first: this runs inside the low-level hook for every keystroke
-                if (!KeyMatches(vkCode, KeyHelper.NormalizeToVk(macro.Trigger.PrimaryKey))) continue;
+                if (!KeyHelper.KeyMatches(vkCode, KeyHelper.NormalizeToVk(macro.Trigger.PrimaryKey))) continue;
                 if (!TriggerConditionsMet(macro)) continue;
 
                 Trigger(macro, vkCode);
@@ -418,7 +419,7 @@ public class MacroEngine : IDisposable
         {
             var m = run.Macro;
             if (key != m.Id || m.Mode != ExecutionMode.Toggle) continue;
-            if (!KeyMatches(vk, KeyHelper.NormalizeToVk(m.Trigger.PrimaryKey))) continue;
+            if (!KeyHelper.KeyMatches(vk, KeyHelper.NormalizeToVk(m.Trigger.PrimaryKey))) continue;
 
             var t = m.Trigger;
             if ((t.RequireCtrl && !IsKeyDown(0x11)) || (t.RequireShift && !IsKeyDown(0x10)) ||
@@ -452,26 +453,11 @@ public class MacroEngine : IDisposable
         bool any = false;
         foreach (var run in _holdRuns)
         {
-            if (!KeyMatches(vk, run.Value.Vk)) continue;
+            if (!KeyHelper.KeyMatches(vk, run.Value.Vk)) continue;
             StopLoop(run.Value.Macro, announce: false);
             any = true;
         }
         return any;
-    }
-
-    /// <summary>Low-level hooks report left/right modifier codes; match them against generic ones.</summary>
-    private static bool KeyMatches(int vkCode, int targetVk)
-    {
-        if (targetVk == 0) return false;
-        if (vkCode == targetVk) return true;
-        return targetVk switch
-        {
-            0x10 => vkCode is 0xA0 or 0xA1,
-            0x11 => vkCode is 0xA2 or 0xA3,
-            0x12 => vkCode is 0xA4 or 0xA5,
-            0x5B => vkCode is 0x5C,
-            _ => false
-        };
     }
 
     /// <summary>Arming, modifiers, chord keys and process filter (checked last: it's the expensive one).</summary>
@@ -508,24 +494,13 @@ public class MacroEngine : IDisposable
         bool down = IsKeyDown(modifierVk);
         if (required) return down;
         if (!down) return true;
-        if (ModifierGroup(KeyHelper.NormalizeToVk(t.PrimaryKey)) == modifierVk) return true;
+        if (KeyHelper.ModifierGroup(KeyHelper.NormalizeToVk(t.PrimaryKey)) == modifierVk) return true;
         foreach (var chord in t.ChordKeys)
         {
-            if (ModifierGroup(KeyHelper.NormalizeToVk(chord)) == modifierVk) return true;
+            if (KeyHelper.ModifierGroup(KeyHelper.NormalizeToVk(chord)) == modifierVk) return true;
         }
         return false;
     }
-
-    /// <summary>Generic modifier a key belongs to (left/right Shift → Shift), or 0 for any other key.</summary>
-    private static int ModifierGroup(int vk) => vk switch
-    {
-        0x10 or 0xA0 or 0xA1 => 0x10,
-        0x11 or 0xA2 or 0xA3 => 0x11,
-        0x12 or 0xA4 or 0xA5 => 0x12,
-        0x5B or 0x5C => 0x5B,
-        _ => 0
-    };
-
 
     internal bool HandleMouseEvent(MouseButtonType button, bool isDown)
     {

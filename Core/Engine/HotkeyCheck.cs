@@ -18,17 +18,34 @@ public static class HotkeyCheck
         return $"{primary}|{t.RequireCtrl}{t.RequireShift}{t.RequireAlt}{t.RequireWin}|{string.Join(",", chords)}";
     }
 
-    /// <summary>The key of this hotkey that MacroMaster handles itself before any macro, or null.</summary>
-    public static string? ReservedKey(MacroTrigger t, AppSettings settings) =>
-        t.ChordKeys.Prepend(t.PrimaryKey).FirstOrDefault(k => MacroEngine.ReservedFor(k, settings) != null);
+    /// <summary>
+    /// The part of this hotkey that MacroMaster handles itself before any macro, and what it is
+    /// ("the quick-open key"); null if there is none. A quick-open combination only counts if pressing
+    /// this hotkey presses all of it.
+    /// </summary>
+    public static (string Keys, string Use)? Reserved(MacroTrigger t, AppSettings settings)
+    {
+        foreach (string key in t.ChordKeys.Prepend(t.PrimaryKey))
+        {
+            if (MacroEngine.ReservedFor(key, settings) is { } use) return (key.ToUpperInvariant(), use);
+        }
+
+        if (KeyCombo.Parse(settings.QuickOpenKey) is not { Keys.Count: > 1 } quickOpen) return null;
+        var pressed = t.ChordKeys.Prepend(t.PrimaryKey).Select(KeyHelper.NormalizeToVk).Where(vk => vk != 0).ToHashSet();
+        if (t.RequireCtrl) pressed.Add(0x11);
+        if (t.RequireShift) pressed.Add(0x10);
+        if (t.RequireAlt) pressed.Add(0x12);
+        if (t.RequireWin) pressed.Add(0x5B);
+        return pressed.Any(vk => quickOpen.IsCompletedBy(vk, pressed.Contains)) ? (quickOpen.Text, "the quick-open key") : null;
+    }
 
     /// <summary>Why this macro can never start, however often its hotkey is pressed; null if it can.</summary>
     public static string? WhyNever(MacroDefinition m, MacroProfile profile, AppSettings settings)
     {
         if (!m.HasHotkey) return "No hotkey yet, so nothing can start it";
         if (Signature(m.Trigger).Length == 0) return $"MacroMaster doesn't know the key “{m.Trigger.PrimaryKey}”, so nothing can start it";
-        if (ReservedKey(m.Trigger, settings) is { } key)
-            return $"{key.ToUpperInvariant()} is {MacroEngine.ReservedFor(key, settings)}, so this never runs";
+        if (Reserved(m.Trigger, settings) is { } reserved)
+            return $"{reserved.Keys} is {reserved.Use}, so this never runs";
         if (AppsOf(profile, m.ProcessFilter) is { Count: 0 })
             return $"Only for {m.ProcessFilter.Trim()}, but this profile only works in {profile.AppsText}";
         return null;

@@ -22,6 +22,7 @@ public partial class SettingsView : System.Windows.Controls.UserControl
     private readonly AppSettings _settings;
     private TextBox? _activeCaptureTextBox;
     private Button? _activeCaptureButton;
+    private string _textBeforeCapture = string.Empty;
     private LowLevelKeyboardHook? _captureKeyboardHook;
     private LowLevelMouseHook? _captureMouseHook;
 
@@ -157,6 +158,7 @@ public partial class SettingsView : System.Windows.Controls.UserControl
         // Hotkeys & Triggers
         TxtEngineToggle.Text = _settings.EngineToggleKey;
         TxtQuickOpen.Text = _settings.QuickOpenKey;
+        ShowQuickOpenAsUnderstood();
 
         if (Environment.IsPrivilegedProcess)
         {
@@ -326,32 +328,44 @@ public partial class SettingsView : System.Windows.Controls.UserControl
 
     private void BtnCaptureQuickOpen_Click(object sender, RoutedEventArgs e)
     {
-        ToggleCapture(TxtQuickOpen, BtnCaptureQuickOpen, allowMouse: false);
+        ToggleCapture(TxtQuickOpen, BtnCaptureQuickOpen, allowMouse: false, combination: true);
     }
 
-    private void ToggleCapture(TextBox targetBox, Button targetButton, bool allowMouse)
+    private void TxtQuickOpen_LostKeyboardFocus(object sender, KeyboardFocusChangedEventArgs e) => ShowQuickOpenAsUnderstood();
+
+    /// <summary>"öäül" becomes "Ö + Ä + Ü + L", so it's clear how it was read. Anything not understood stays as typed.</summary>
+    private void ShowQuickOpenAsUnderstood()
+    {
+        if (_activeCaptureTextBox != TxtQuickOpen && KeyCombo.Parse(TxtQuickOpen.Text) is { } combo) TxtQuickOpen.Text = combo.Text;
+    }
+
+    /// <param name="combination">Several keys held together count as one hotkey, instead of the first key pressed.</param>
+    private void ToggleCapture(TextBox targetBox, Button targetButton, bool allowMouse, bool combination = false)
     {
         if (_activeCaptureButton == targetButton)
         {
+            targetBox.Text = _textBeforeCapture; // cancelled, perhaps with a few keys already showing
             StopKeyCapture();
         }
         else
         {
-            StartKeyCapture(targetBox, targetButton, allowMouse);
+            StartKeyCapture(targetBox, targetButton, allowMouse, combination);
         }
     }
 
-    private void StartKeyCapture(TextBox targetBox, Button targetButton, bool allowMouse)
+    private void StartKeyCapture(TextBox targetBox, Button targetButton, bool allowMouse, bool combination)
     {
         StopKeyCapture();
 
         _activeCaptureTextBox = targetBox;
         _activeCaptureButton = targetButton;
-        _activeCaptureButton.Content = "Press a key…";
+        _textBeforeCapture = targetBox.Text;
+        _activeCaptureButton.Content = combination ? "Press keys…" : "Press a key…";
         _activeCaptureButton.BorderBrush = (System.Windows.Media.Brush)FindResource("AccentBrush");
 
         _captureKeyboardHook = new LowLevelKeyboardHook();
-        _captureKeyboardHook.OnKeyDown += (vk, isExt) =>
+        if (combination) CaptureCombination(_captureKeyboardHook);
+        else _captureKeyboardHook.OnKeyDown += (vk, isExt) =>
         {
             if (_activeCaptureTextBox == null) return false;
             string keyName = KeyHelper.VkToString((uint)vk);
@@ -397,6 +411,35 @@ public partial class SettingsView : System.Windows.Controls.UserControl
         }
     }
 
+    /// <summary>
+    /// Collects every key pressed until all of them are let go again. Ending on the first release would
+    /// hand the keys still held to whatever has the focus.
+    /// </summary>
+    private void CaptureCombination(LowLevelKeyboardHook hook)
+    {
+        var held = new HashSet<int>();
+        var pressed = new List<int>();
+        hook.OnKeyDown += (vk, _) =>
+        {
+            if (_captureKeyboardHook != hook) return false;
+            held.Add(vk);
+            if (!pressed.Contains(vk)) pressed.Add(vk);
+            string soFar = KeyCombo.FromPressed(pressed)!.Text;
+            Dispatcher.BeginInvoke(() =>
+            {
+                if (_captureKeyboardHook == hook && _activeCaptureTextBox != null) _activeCaptureTextBox.Text = soFar;
+            });
+            return true;
+        };
+        hook.OnKeyUp += (vk, _) =>
+        {
+            // Not pressed during the capture: let go of a key that was already down before it
+            if (_captureKeyboardHook != hook || !held.Remove(vk)) return false;
+            if (held.Count == 0) Dispatcher.BeginInvoke(() => { if (_captureKeyboardHook == hook) StopKeyCapture(); });
+            return true;
+        };
+    }
+
     private void StopKeyCapture()
     {
         if (_activeCaptureButton != null)
@@ -432,7 +475,6 @@ public partial class SettingsView : System.Windows.Controls.UserControl
     {
         StopKeyCapture();
 
-        // One key can't do both jobs: the engine key is checked first and would always win
         string quickOpen = TxtQuickOpen.Text.Trim();
         string engineKey = TxtEngineToggle.Text.Trim();
         if (engineKey.Length > 0 && KeyHelper.NormalizeToVk(engineKey) == 0)
@@ -442,17 +484,25 @@ public partial class SettingsView : System.Windows.Controls.UserControl
         }
         if (quickOpen.Length > 0)
         {
-            int quickVk = KeyHelper.NormalizeToVk(quickOpen);
-            if (quickVk == 0)
+            if (KeyCombo.Parse(quickOpen) is not { } combo)
             {
-                Windows.ConfirmDialog.Show(Window.GetWindow(this)!,"That quick-open key isn't recognised", $"“{quickOpen}” isn't a key MacroMaster knows. Use Capture and press the key.", "OK", cancelText: null);
+                Windows.ConfirmDialog.Show(Window.GetWindow(this)!, "That quick-open key isn't recognised", $"“{quickOpen}” isn't a key or a combination MacroMaster knows. Use Capture and press the key, or all keys together.", "OK", cancelText: null);
                 return;
             }
-            if (quickVk == KeyHelper.NormalizeToVk(engineKey))
+            if (combo.Keys.Any(vk => KeyHelper.VkToMouseButton(vk) != null))
             {
-                Windows.ConfirmDialog.Show(Window.GetWindow(this)!,"Pick a different quick-open key", "It's the same key as the engine on / off key, which would always win.", "OK", cancelText: null);
+                Windows.ConfirmDialog.Show(Window.GetWindow(this)!, "Pick a different quick-open key", "Mouse buttons can't open MacroMaster, only keys on the keyboard.", "OK", cancelText: null);
                 return;
             }
+            // One key can't do both jobs: the engine key is checked first and would always win
+            if (combo.Keys.Contains(KeyHelper.NormalizeToVk(engineKey)))
+            {
+                Windows.ConfirmDialog.Show(Window.GetWindow(this)!, "Pick a different quick-open key",
+                    combo.Keys.Count == 1 ? "It's the same key as the engine on / off key, which would always win."
+                                          : $"{engineKey.ToUpperInvariant()} is the engine on / off key: pressing the combination would switch the engine too.", "OK", cancelText: null);
+                return;
+            }
+            quickOpen = combo.Text;
         }
         if (!AccentTheme.TryParse(TxtAccent.Text, out _))
         {

@@ -19,7 +19,7 @@ Hotkeys, auto clickers and game macros for Windows, built in a visual editor. No
 - **New macro**: give it a hotkey, pick how often it runs, and add the steps. Or hit **Record** and do it once yourself; the timing is kept.
 - **Profiles** hold the macros for one game or app. Switch a whole profile on or off in the sidebar.
 - **F12** turns the engine off: every macro stops and held keys are let go. Press it again to turn it back on.
-- **Close the window** and it keeps running in the tray. A quick open key (Settings) brings it to the front mid-game.
+- **Close the window** and it keeps running in the tray. A quick open key or combination (Settings) brings it to the front mid-game.
 
 ## Features
 
