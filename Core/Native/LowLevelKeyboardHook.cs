@@ -137,7 +137,7 @@ public class LowLevelKeyboardHook : IDisposable
             var kbd = Marshal.PtrToStructure<Win32Api.KBDLLHOOKSTRUCT>(lParam);
             int vkCode = (int)kbd.vkCode;
             bool isExtended = (kbd.flags & Win32Api.KEYEVENTF_EXTENDEDKEY) != 0;
-            bool isInjected = (kbd.flags & 0x10) != 0; // LLKHF_INJECTED
+            bool isInjected = IsProgramInput(vkCode, kbd.flags, kbd.dwExtraInfo);
             int msg = wParam.ToInt32();
 
             bool isDown = msg is Win32Api.WM_KEYDOWN or Win32Api.WM_SYSKEYDOWN;
@@ -148,6 +148,18 @@ public class LowLevelKeyboardHook : IDisposable
         }
 
         return Win32Api.CallNextHookEx(_hookId, nCode, wParam, lParam);
+    }
+
+    /// <summary>
+    /// Sent by a program rather than pressed by the user? The drivers of macro pads send their keys like
+    /// any program does (the Huion Keydial through SendInput), so F13 to F24 count as pressed unless
+    /// MacroMaster sent them: only such devices use these keys. Everything else a program sends is ignored,
+    /// so that a macro can't trigger hotkeys or mix up which keys are held.
+    /// </summary>
+    internal static bool IsProgramInput(int vkCode, uint flags, UIntPtr extraInfo)
+    {
+        const uint LLKHF_INJECTED = 0x10;
+        return (flags & LLKHF_INJECTED) != 0 && (!KeyHelper.IsSpareKey(vkCode) || extraInfo == InputSimulator.OwnKeyMark);
     }
 
     /// <summary>One key event. True = swallow it.</summary>

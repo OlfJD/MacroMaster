@@ -34,6 +34,8 @@ Hotkeys, auto clickers and game macros for Windows, built in a visual editor. No
 - **Quiet updates** from GitHub releases, installed when no macro is running.
 - **AutoHotkey import**: drop an `.ahk` script on the window. Profiles and single macros export as files.
 
+Macro pads (Huion Keydial, Stream Deck…): set their keys to F13–F24. Nothing else uses those, and they are the only keys MacroMaster accepts from another program.
+
 Notifications don't show over a game in exclusive fullscreen (e.g. Minecraft with `F11`); use windowed or borderless fullscreen.
 
 <details>

@@ -739,22 +739,28 @@ public partial class MainWindow : Window
 
     private void EditMacro(MacroDefinition macro) => OpenEditor(macro);
 
-    private void NewMacroBtn_Click(object sender, RoutedEventArgs e) => OpenEditor(null);
+    private void NewMacroBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (IsEditorOpen) return;
+        var dlg = new NewMacroDialog { Owner = this };
+        if (dlg.ShowDialog() == true) OpenEditor(null, dlg.MacroName);
+    }
 
     private bool IsEditorOpen => EditorHost.Children.Count > 0;
 
     /// <summary>
     /// Shows the macro editor as a page inside this window (it replaces the sidebar and the macro
-    /// list until the user saves or goes back). <paramref name="existing"/> = null creates a macro.
+    /// list until the user saves or goes back). <paramref name="existing"/> = null creates a macro
+    /// called <paramref name="newName"/>.
     /// </summary>
-    private void OpenEditor(MacroDefinition? existing)
+    private void OpenEditor(MacroDefinition? existing, string newName = "")
     {
         if (IsEditorOpen) return;
         // On a blank start there is no profile yet: the first one is made once this macro is saved
         var profile = _engine.SelectedProfile ?? (existing == null ? NewFirstProfile() : null);
         if (profile == null) return;
 
-        var editor = new MacroEditorView(existing, AllMacros(), profile, _engine.Settings);
+        var editor = new MacroEditorView(existing, AllMacros(), profile, _engine.Settings, newName);
         editor.Finished += saved =>
         {
             ClosePage();

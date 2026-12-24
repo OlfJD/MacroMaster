@@ -324,3 +324,14 @@ From the Blur-AutoClicker study (`docs/blur-autoclicker-study.md`, recommendatio
 - **Checks**: a macro is only reported as blocked if its hotkey presses the whole combination (`HotkeyCheck.Reserved`), so macros on L alone keep working. Settings refuses a combination with the engine key in it, and mouse buttons (accepted before, but never did anything).
 - `KeyHelper`: "12" and "l, m" were read as some other key (`Enum.TryParse` takes numbers and lists).
 - Tests: 202 → 245 (`KeyComboTests`). Settings checked in pictures and with simulated keys on a hidden desktop. Not checked with real key presses.
+
+### Version 2.8.1 - F13 to F24 from macro pads (2026-12-24) — app version 1.3.4
+- **Keys of a macro pad did nothing in MacroMaster**: the driver of the Huion Keydial KD100 sends its keys with `SendInput`, so Windows marks them as injected, and the keyboard hook ignores injected keys (or macros could trigger hotkeys). The "öäül" that led to 2.8.0 was one KD100 key: typed into the Settings box it was text, as a hotkey it never arrived.
+- **F13 to F24 now count as pressed when another program sends them** (`LowLevelKeyboardHook.IsProgramInput`), for hotkeys, Capture and recording alike. No normal keyboard has these keys and nothing else reacts to them, so one key is enough: no Shift or Ctrl that the game sees too. Every other injected key is ignored as before.
+- An F13 to F24 that a macro sends carries a mark (`InputSimulator.OwnKeyMark` in `dwExtraInfo`) and doesn't trigger anything. All other keys are sent unchanged.
+- The Huion program knows the names F13 to F24, but its key field only takes a pressed key. Its settings are in `HUION_T200.cfg` in the program folder, one block of 0x234 bytes per key: byte 0 = 4 (keyboard), 12 to 15 = modifiers (12 Ctrl, 15 Win), 16 = number of keys, from 17 on the virtual keys, 3 bytes apart. Page 1 starts at 0x5B8; the order is row by row (15 keys), then the tall, the wide and the single bottom key. Writing it with the driver closed works, the driver keeps the values.
+- Tests: 245 → 253. Also tried with the real hook and really sent keys: F13 from another program arrives, MacroMaster's own doesn't. Not checked with the KD100 itself.
+
+### Version 2.8.2 - A new macro asks for its name first (2026-12-24) — app version 1.3.4
+- **"New macro" opens a small dialog for the name** (`UI/Windows/NewMacroDialog`), then the editor with that name filled in. "Continue" needs a name; Enter confirms, Esc cancels without opening the editor. The name can still be changed in the editor.
+- Tests: 253 → 254 (the check for unnamed controls covers the new dialog). Clicked through in the running app on a hidden desktop with a copy of the data: empty name, only spaces, Enter, Esc, Continue.

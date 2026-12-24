@@ -62,6 +62,12 @@ public static class KeyHelper
         _ => 0
     };
 
+    /// <summary>
+    /// F13 to F24: known to Windows, but on no normal keyboard, so nothing else reacts to them. Macro pads
+    /// (Huion Keydial, Stream Deck…) can send them.
+    /// </summary>
+    public static bool IsSpareKey(int vk) => vk is >= 0x7C and <= 0x87;
+
     private static int ParseKeyName(string key)
     {
         string k = key.Trim().ToLowerInvariant();

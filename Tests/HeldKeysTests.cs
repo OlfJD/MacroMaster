@@ -94,6 +94,25 @@ public class HookKeyStateTests
         Assert.Empty(_handled);
     }
 
+    [Theory]
+    [InlineData(0x7C, 0x10, 0, false)]  // F13 from a macro pad's driver: the user pressed it
+    [InlineData(0x87, 0x90, 0, false)]  // F24, let go of
+    [InlineData(0x7C, 0x00, 0, false)]  // F13 from a keyboard that has one
+    [InlineData(0x7B, 0x10, 0, true)]   // F12 from a program
+    [InlineData('L', 0x10, 0, true)]
+    [InlineData('L', 0x00, 0, false)]
+    [InlineData(0x7C, 0x10, 0x1234, false)]
+    public void Only_F13_to_F24_count_when_another_program_sends_them(int vk, uint flags, uint extraInfo, bool ignored)
+        => Assert.Equal(ignored, LowLevelKeyboardHook.IsProgramInput(vk, flags, extraInfo));
+
+    [Fact]
+    public void Keys_MacroMaster_sends_never_count()
+    {
+        foreach (ushort vk in new ushort[] { 0x7C, 0x80, 0x87, 'L', 0x7B })
+            Assert.True(LowLevelKeyboardHook.IsProgramInput(vk, 0x10, InputSimulator.KeyEvent(vk, isKeyUp: false).dwExtraInfo));
+        Assert.Equal(UIntPtr.Zero, InputSimulator.KeyEvent('L', isKeyUp: false).dwExtraInfo); // sent as before
+    }
+
     [Fact]
     public void An_error_while_handling_a_key_does_not_get_out_of_the_hook()
     {

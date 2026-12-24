@@ -74,12 +74,13 @@ public partial class MacroEditorView : System.Windows.Controls.UserControl
     public MacroEditorView(MacroDefinition? existingMacro = null,
                            IEnumerable<(MacroDefinition Macro, MacroProfile Profile)>? allMacros = null,
                            MacroProfile? profile = null,
-                           AppSettings? settings = null)
+                           AppSettings? settings = null,
+                           string newName = "")
     {
         _settings = settings ?? new AppSettings();
         InitializeComponent();
 
-        Macro = existingMacro != null ? CloneMacro(existingMacro) : new MacroDefinition { Name = string.Empty, Category = string.Empty };
+        Macro = existingMacro != null ? CloneMacro(existingMacro) : new MacroDefinition { Name = newName, Category = string.Empty };
         _profile = profile;
         _others = (allMacros ?? Enumerable.Empty<(MacroDefinition, MacroProfile)>())
             .Where(x => x.Macro.Id != Macro.Id).ToList();
@@ -126,7 +127,7 @@ public partial class MacroEditorView : System.Windows.Controls.UserControl
                 _hostWindow.KeyDown += HostWindow_KeyDown;
                 _hostWindow.PreviewKeyUp += HostWindow_PreviewKeyUp;
             }
-            if (existingMacro == null) TxtName.Focus();
+            if (existingMacro == null && newName.Length == 0) TxtName.Focus();
         };
         Unloaded += (_, _) =>
         {

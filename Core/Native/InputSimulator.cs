@@ -350,6 +350,10 @@ public class InputSimulator : IDisposable
     /// numpad keys. The virtual key stays set (rather than sending by scan code alone) so a numpad
     /// key doesn't turn into Insert / End / … depending on Num Lock.
     /// </summary>
+    /// <remarks>
+    /// F13 to F24 carry <see cref="OwnKeyMark"/>: the hook takes these keys from other programs, but a
+    /// macro that sends one must not start a macro.
+    /// </remarks>
     internal static Win32Api.KEYBDINPUT KeyEvent(ushort vkCode, bool isKeyUp)
     {
         uint scan = Win32Api.MapVirtualKey(vkCode, MAPVK_VK_TO_VSC_EX); // e.g. 0xE01D for right Ctrl: prefix byte + code
@@ -364,9 +368,12 @@ public class InputSimulator : IDisposable
             wScan = (ushort)(scan & 0xFF),
             dwFlags = (isKeyUp ? Win32Api.KEYEVENTF_KEYUP : 0) | (extended ? Win32Api.KEYEVENTF_EXTENDEDKEY : 0),
             time = 0,
-            dwExtraInfo = UIntPtr.Zero
+            dwExtraInfo = KeyHelper.IsSpareKey(vkCode) ? OwnKeyMark : UIntPtr.Zero
         };
     }
+
+    /// <summary>"MMK": how the keyboard hook recognises an F13 to F24 that MacroMaster sent itself.</summary>
+    internal static readonly UIntPtr OwnKeyMark = 0x4D4D4B;
 
     #region High-Resolution Waitable Timer
 
